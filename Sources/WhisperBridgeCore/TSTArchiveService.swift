@@ -14,7 +14,7 @@ public struct TSTProjectManifest: Codable, Equatable, Sendable {
         case metadata
     }
 
-    public init(formatVersion: Int = 2, audioFilename: String?, transcriptFilename: String? = nil, metadata: [String: String] = [:]) {
+    public init(formatVersion: Int = 3, audioFilename: String?, transcriptFilename: String? = nil, metadata: [String: String] = [:]) {
         self.formatVersion = formatVersion
         self.audioFilename = audioFilename
         self.transcriptFilename = transcriptFilename
@@ -62,6 +62,7 @@ private struct TSTStructuredPayload: Codable {
     let detectedLanguage: String?
     let duration: Double
     let sourceRange: TranscriptTimeRange?
+    let translationTracks: [TranscriptTranslationTrack]?
 }
 
 public enum TSTArchiveService {
@@ -114,7 +115,8 @@ public enum TSTArchiveService {
             decodingOptions: structured?.decodingOptions ?? DecodingPreset.balanced.options,
             speakers: structured?.speakers ?? [],
             segments: structured?.segments ?? [TranscriptSegment(start: 0, end: structured?.duration ?? 0, rawText: transcriptText)],
-            legacyMetadata: legacyMetadata
+            legacyMetadata: legacyMetadata,
+            translationTracks: structured?.translationTracks
         )
         if let audioFilename = manifest.audioFilename,
            let audioEntry = entries.first(where: { $0.path == "media/\(audioFilename)" }) {
@@ -146,7 +148,7 @@ public enum TSTArchiveService {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try add(try encoder.encode(manifest), path: "manifest.json", to: archive)
             try add(Data(document.activeText.utf8), path: "transcript.txt", to: archive)
-            let payload = TSTStructuredPayload(speakers: document.speakers, segments: document.segments, timestampGranularity: document.timestampGranularity, decodingOptions: document.decodingOptions, modelID: document.modelID, modelRevision: document.modelRevision, detectedLanguage: document.detectedLanguage, duration: document.duration, sourceRange: document.sourceRange)
+            let payload = TSTStructuredPayload(speakers: document.speakers, segments: document.segments, timestampGranularity: document.timestampGranularity, decodingOptions: document.decodingOptions, modelID: document.modelID, modelRevision: document.modelRevision, detectedLanguage: document.detectedLanguage, duration: document.duration, sourceRange: document.sourceRange, translationTracks: document.translationTracks)
             try add(try encoder.encode(payload), path: "segments.json", to: archive)
             if let audioURL { try archive.addEntry(with: "media/\(audioURL.lastPathComponent)", fileURL: audioURL, compressionMethod: .none) }
             if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }

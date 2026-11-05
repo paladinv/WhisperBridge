@@ -56,6 +56,10 @@ async function main(): Promise<void> {
     const preprocess = createPreprocessor({
       validateContext: async () => {},
       ensureModel,
+      ensureDiarizationModel: ensureModel,
+      isDiarizationModelInstalled: async () => true,
+      hasDiarizationConsent: async () => true,
+      recordDiarizationConsent: async () => {},
       runHelper,
       loadGlobalSettings: async () => ({ version: 1 }),
       saveGlobalSettings: async () => {}

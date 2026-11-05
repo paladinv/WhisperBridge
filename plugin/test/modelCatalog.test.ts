@@ -9,6 +9,7 @@ import {
   modelFileURL,
   supportsLanguage
 } from "../src/modelCatalog";
+import { DIARIZATION_MODEL } from "../src/diarizationModel";
 
 test("catalog has unique stable identifiers and complete pinned manifests", () => {
   assert.equal(new Set(MODEL_CATALOG.map(model => model.id)).size, MODEL_CATALOG.length);
@@ -36,6 +37,36 @@ test("only verified native models are selectable", () => {
   assert.equal(moss?.available, false);
   assert.match(moss?.unavailableReason ?? "", /VQ-adaptor/);
   assert.ok(!AVAILABLE_MODELS.some(model => model.id === moss?.id));
+});
+
+test("Nemotron GGUF profile pins both files and its Mac limits", () => {
+  const model = modelByID("nemotron-3.5-transcribe-iq4-nl");
+  assert.ok(model);
+  assert.equal(model.engine, "nemotron");
+  assert.equal(model.revision, "dbd06c5cad7a2f33c8e06be2fb3ef814dbd9aa59");
+  assert.equal(modelDownloadBytes(model), 21_349_066_752);
+  assert.equal(model.minimumMemoryBytes, 32 * 1024 ** 3);
+  assert.equal(model.maximumDurationSeconds, 3600);
+  assert.equal(model.files.length, 2);
+  assert.equal(model.files[0].sha256, "0c47d4ab6c783e7606ec03714b354fab0b2052027a7ea1991e7e2d3009c345ad");
+  assert.equal(model.files[1].sha256, "4221029c8a565c4a80c507ffa760c716e595acf663f9f4273ce69910050e7ba2");
+  assert.equal(supportsLanguage(model, "auto"), true);
+  assert.equal(supportsLanguage(model, "ja"), true);
+  assert.equal(supportsLanguage(model, "no"), false);
+});
+
+test("diarization assets use repository-root download paths and nested install paths", () => {
+  assert.equal(DIARIZATION_MODEL.files.length, 21);
+  for (const file of DIARIZATION_MODEL.files) {
+    assert.match(file.path, /^speaker-diarization-coreml\//);
+    assert.ok(file.sourcePath);
+    assert.doesNotMatch(file.sourcePath ?? "", /^speaker-diarization-coreml\//);
+    assert.doesNotMatch(modelFileURL(DIARIZATION_MODEL, file), /speaker-diarization-coreml\/speaker-diarization-coreml/);
+  }
+  assert.equal(
+    modelFileURL(DIARIZATION_MODEL, DIARIZATION_MODEL.files[0]),
+    "https://huggingface.co/FluidInference/speaker-diarization-coreml/resolve/1ed7a662fdc7109e36d822db793ee6eebdaf8594/Embedding.mlmodelc/analytics/coremldata.bin"
+  );
 });
 
 test("offers every official whisper.cpp checkpoint larger than Base", () => {

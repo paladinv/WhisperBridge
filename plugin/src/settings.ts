@@ -13,6 +13,7 @@ import { dataDirectory } from "./modelStore";
 
 export const INHERIT_SETTING = "__whisperbridge_default__";
 export type SettingsScope = "chat" | "inherit";
+export type PromptRecipe = "none" | "summary" | "action-items" | "draft-email";
 
 export interface SpeechSettingsValues {
   modelID: string;
@@ -24,6 +25,7 @@ export interface SpeechSettingsValues {
   removeFillers?: boolean;
   saveToLibrary?: boolean;
   preset?: "fast" | "balanced" | "accurate";
+  promptRecipe?: PromptRecipe;
   strategy?: "greedy" | "beam";
   beamSize?: number;
   greedyBestOf?: number;
@@ -50,6 +52,7 @@ export interface SpeechSettingsUpdate {
   removeFillers?: boolean;
   saveToLibrary?: boolean;
   preset?: "fast" | "balanced" | "accurate";
+  promptRecipe?: PromptRecipe;
   strategy?: "greedy" | "beam";
   beamSize?: number;
   greedyBestOf?: number;
@@ -63,13 +66,16 @@ export interface SpeechSettingsUpdate {
 }
 
 export interface VersionedGlobalSettings extends SpeechSettingsUpdate {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
 }
 
 export interface PluginUISettings {
   model: string;
+  preset?: string;
+  recipe?: string;
   language: string;
   filename: string;
+  diarization?: string;
 }
 
 export type ParsedDirective =
@@ -82,12 +88,13 @@ const BUILTIN_SETTINGS: SpeechSettingsValues = {
   modelID: DEFAULT_MODEL_ID,
   language: "auto",
   includeFilename: true,
-  diarization: false,
+  diarization: true,
   timestampGranularity: "segment",
   compact: false,
   removeFillers: false,
   saveToLibrary: false,
   preset: "balanced",
+  promptRecipe: "none",
   strategy: "greedy",
   beamSize: 5,
   greedyBestOf: 5,
@@ -106,13 +113,14 @@ const MODEL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   "fast-english": "moonshine-tiny-english",
   european: "parakeet-tdt-0.6b-v3-mlx-8bit",
   "high-accuracy": "cohere-transcribe-2b-mlx-4bit",
-  granite: "granite-4.0-1b-speech-mlx-5bit"
+  granite: "granite-4.0-1b-speech-mlx-5bit",
+  nemotron: "nemotron-3.5-transcribe-iq4-nl"
 });
 
 const validLanguages = new Set(LANGUAGE_OPTIONS.map(option => option.value));
-const directiveHelp = "Use '/wb model=better diarize=on timestamps=word preset=accurate' and see WhisperBridge → … → View README.";
+const directiveHelp = "Use '/wb model=better diarize=on timestamps=word preset=accurate recipe=summary' and see WhisperBridge → … → View README.";
 
-const presets = {
+export const DECODING_PRESETS = {
   fast: { strategy: "greedy" as const, greedyBestOf: 1 },
   balanced: { strategy: "greedy" as const, greedyBestOf: 5 },
   accurate: { strategy: "beam" as const, beamSize: 5, patience: 1 }
@@ -180,9 +188,15 @@ function parseUpdate(tokens: string[]): SpeechSettingsUpdate {
         update.timestampGranularity = value as SpeechSettingsUpdate["timestampGranularity"];
         break;
       case "preset":
-        if (!(value in presets)) throw directiveError("Preset must be 'fast', 'balanced', or 'accurate'.");
-        update.preset = value as keyof typeof presets;
-        Object.assign(update, presets[update.preset]);
+        if (!Object.prototype.hasOwnProperty.call(DECODING_PRESETS, value)) throw directiveError("Preset must be 'fast', 'balanced', or 'accurate'.");
+        update.preset = value as keyof typeof DECODING_PRESETS;
+        Object.assign(update, DECODING_PRESETS[update.preset]);
+        break;
+      case "recipe":
+        if (!["none", "summary", "action-items", "draft-email"].includes(value)) {
+          throw directiveError("Recipe must be 'none', 'summary', 'action-items', or 'draft-email'.");
+        }
+        update.promptRecipe = value as PromptRecipe;
         break;
       case "strategy":
         if (value !== "greedy" && value !== "beam") throw directiveError("Strategy must be 'greedy' or 'beam'.");
@@ -259,15 +273,18 @@ export function settingsFilePath(environment: NodeJS.ProcessEnv = process.env): 
 function validateStoredSettings(value: unknown): VersionedGlobalSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("is not a JSON object");
   const record = value as Record<string, unknown>;
-  const allowed = new Set(["version", "modelID", "language", "includeFilename", "diarization", "timestampGranularity", "compact", "removeFillers", "saveToLibrary", "preset", "strategy", "beamSize", "greedyBestOf", "patience", "temperature", "temperatureIncrement", "initialPrompt", "noSpeechThreshold", "logProbabilityThreshold"]);
+  const allowed = new Set(["version", "modelID", "language", "includeFilename", "diarization", "timestampGranularity", "compact", "removeFillers", "saveToLibrary", "preset", "promptRecipe", "strategy", "beamSize", "greedyBestOf", "patience", "temperature", "temperatureIncrement", "initialPrompt", "noSpeechThreshold", "logProbabilityThreshold"]);
   if (Object.keys(record).some(key => !allowed.has(key))) throw new Error("contains an unknown setting");
-  if (record.version !== 2) throw new Error("has an unsupported version");
+  if (record.version !== 2 && record.version !== 3) throw new Error("has an unsupported version");
   if (record.modelID !== undefined) resolveModelName(String(record.modelID));
   if (record.language !== undefined && (typeof record.language !== "string" || !validLanguages.has(record.language))) {
     throw new Error("contains an invalid language");
   }
   if (record.includeFilename !== undefined && typeof record.includeFilename !== "boolean") {
     throw new Error("contains an invalid filename setting");
+  }
+  if (record.promptRecipe !== undefined && !["none", "summary", "action-items", "draft-email"].includes(String(record.promptRecipe))) {
+    throw new Error("contains an invalid prompt recipe");
   }
   for (const key of ["diarization", "compact", "removeFillers", "saveToLibrary"] as const) {
     if (record[key] !== undefined && typeof record[key] !== "boolean") throw new Error(`contains an invalid ${key} setting`);
@@ -277,7 +294,7 @@ function validateStoredSettings(value: unknown): VersionedGlobalSettings {
   }
   const candidate = mergeSettings(record as SpeechSettingsUpdate);
   validateResolved(candidate);
-  return record as unknown as VersionedGlobalSettings;
+  return { ...record, version: 3, promptRecipe: (record.promptRecipe as PromptRecipe | undefined) ?? "none" } as VersionedGlobalSettings;
 }
 
 export async function loadGlobalSettings(
@@ -291,11 +308,11 @@ export async function loadGlobalSettings(
       const legacy = path.join(path.dirname(file), "settings-v1.json");
       try {
         const old = JSON.parse(await readFile(legacy, "utf8")) as Record<string, unknown>;
-        if (old.version === 1) return { version: 2, modelID: old.modelID as string | undefined, language: old.language as string | undefined, includeFilename: old.includeFilename as boolean | undefined };
+        if (old.version === 1) return { version: 3, modelID: old.modelID as string | undefined, language: old.language as string | undefined, includeFilename: old.includeFilename as boolean | undefined, promptRecipe: "none" };
       } catch (legacyError) {
         if ((legacyError as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`WhisperBridge could not migrate '${legacy}': ${(legacyError as Error).message}`);
       }
-      return { version: 2 };
+      return { version: 3, promptRecipe: "none" };
     }
     throw new Error(`WhisperBridge could not read its global settings at '${file}': ${(error as Error).message}`);
   }
@@ -314,7 +331,7 @@ export function saveGlobalSettings(
       return;
     }
     const current = await loadGlobalSettings(environment);
-    const next: VersionedGlobalSettings = { ...current, ...update, version: 2 };
+    const next: VersionedGlobalSettings = { ...current, ...update, version: 3 };
     validateStoredSettings(next);
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.partial-${randomUUID()}`;
@@ -333,9 +350,19 @@ export function saveGlobalSettings(
 function uiUpdate(ui: PluginUISettings): SpeechSettingsUpdate {
   const update: SpeechSettingsUpdate = {};
   if (ui.model !== INHERIT_SETTING) update.modelID = ui.model;
+  if (ui.preset !== undefined && ui.preset !== INHERIT_SETTING && Object.prototype.hasOwnProperty.call(DECODING_PRESETS, ui.preset)) {
+    const preset = ui.preset as keyof typeof DECODING_PRESETS;
+    update.preset = preset;
+    Object.assign(update, DECODING_PRESETS[preset]);
+  }
+  if (ui.recipe !== undefined && ui.recipe !== INHERIT_SETTING && ["none", "summary", "action-items", "draft-email"].includes(ui.recipe)) {
+    update.promptRecipe = ui.recipe as PromptRecipe;
+  }
   if (ui.language !== INHERIT_SETTING) update.language = ui.language;
   if (ui.filename === "include") update.includeFilename = true;
   if (ui.filename === "omit") update.includeFilename = false;
+  if (ui.diarization === "on") update.diarization = true;
+  if (ui.diarization === "off") update.diarization = false;
   return update;
 }
 
@@ -351,6 +378,7 @@ function mergeSettings(...updates: Array<SpeechSettingsUpdate | undefined>): Spe
 function validateResolved(settings: SpeechSettingsValues): void {
   if (settings.timestampGranularity !== undefined && !["none", "segment", "word"].includes(settings.timestampGranularity)) throw new Error("contains invalid timestamps");
   if (settings.preset !== undefined && !["fast", "balanced", "accurate"].includes(settings.preset)) throw new Error("contains an invalid preset");
+  if (settings.promptRecipe !== undefined && !["none", "summary", "action-items", "draft-email"].includes(settings.promptRecipe)) throw new Error("contains an invalid prompt recipe");
   if (settings.strategy !== undefined && !["greedy", "beam"].includes(settings.strategy)) throw new Error("contains an invalid strategy");
   integerSetting("beam-size", String(settings.beamSize ?? 5), 1, 10);
   integerSetting("best-of", String(settings.greedyBestOf ?? 5), 1, 10);
@@ -388,7 +416,8 @@ export function formatSettingsLine(settings: ResolvedSpeechSettings): string {
   const visible = `WhisperBridge settings (${source}): ${name} [${model.id}] · language ${settings.language} · filename ${filename}` +
     ` · diarization ${settings.diarization ? "on" : "off"} · timestamps ${settings.timestampGranularity ?? "segment"}` +
     ` · compact ${settings.compact ? "on" : "off"} · fillers ${settings.removeFillers ? "on" : "off"}` +
-    ` · library ${settings.saveToLibrary ? "on" : "off"} · preset ${settings.preset ?? "balanced"}`;
+    ` · library ${settings.saveToLibrary ? "on" : "off"} · preset ${settings.preset ?? "balanced"}` +
+    ` · recipe ${settings.promptRecipe ?? "none"}`;
   const decoder = {
     strategy: settings.strategy, beamSize: settings.beamSize, greedyBestOf: settings.greedyBestOf,
     patience: settings.patience, temperature: settings.temperature, temperatureIncrement: settings.temperatureIncrement,
@@ -401,7 +430,7 @@ export function formatSettingsLine(settings: ResolvedSpeechSettings): string {
 const markerPattern = new RegExp(
   `^${TRANSCRIPT_MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n` +
   "WhisperBridge settings \\((chat|default)\\): [^\\n]* \\[([a-z0-9.-]+)\\] · language ([a-z0-9-]+) · filename (included|omitted)" +
-  "(?: · diarization (on|off) · timestamps (none|segment|word) · compact (on|off) · fillers (on|off) · library (on|off) · preset (fast|balanced|accurate))?(?:\\n|$)"
+  "(?: · diarization (on|off) · timestamps (none|segment|word) · compact (on|off) · fillers (on|off) · library (on|off) · preset (fast|balanced|accurate)(?: · recipe (none|summary|action-items|draft-email))?)?(?:\\n|$)"
 );
 
 export function parseSettingsMarker(text: string): ResolvedSpeechSettings | null {
@@ -410,7 +439,7 @@ export function parseSettingsMarker(text: string): ResolvedSpeechSettings | null
   const model = modelByID(match[2]);
   if (!model?.available || !validLanguages.has(match[3])) return null;
   const preset = (match[10] as SpeechSettingsValues["preset"] | undefined) ?? "balanced";
-  let decoder: SpeechSettingsUpdate = presets[preset];
+  let decoder: SpeechSettingsUpdate = DECODING_PRESETS[preset];
   const decoderLine = text.split(/\r?\n/, 4)[2];
   if (decoderLine?.startsWith("WhisperBridge decoder: ")) {
     try {
@@ -433,6 +462,7 @@ export function parseSettingsMarker(text: string): ResolvedSpeechSettings | null
     removeFillers: match[8] === "on",
     saveToLibrary: match[9] === "on",
     preset,
+    promptRecipe: (match[11] as PromptRecipe | undefined) ?? "none",
     scope: match[1] === "chat" ? "chat" : "inherit"
   };
 }

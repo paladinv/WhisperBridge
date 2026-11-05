@@ -841,13 +841,14 @@
     "priority": "P0",
     "scope": "native",
     "title": "Native install and attachment access",
-    "preconditions": "Proven native integration candidate; clean supported LM Studio",
+    "preconditions": "Corrected packaged plugin/helper; clean supported LM Studio; licensed speech fixture; one local text model loaded; bundled RAG disabled for the test chat or WhisperBridge ordered before RAG",
     "steps": [
-      "Install without terminal",
-      "choose real audio through supported attachment flow",
-      "transcribe"
+      "Install the package without a terminal and enable WhisperBridge for a new chat",
+      "Attach the speech fixture, enter a short instruction, and send with automatic language detection selected; if configuration fields are hidden, use the documented /wb language=auto audio directive",
+      "Observe plugin status and the resulting user message; verify the instruction and transcript are present once and the processed audio attachment is consumed",
+      "Confirm the local model receives the transformed message and returns a response; record LM Studio version and RAG configuration"
     ],
-    "expected": "Native audio path is genuinely accessible; runtime packaged; no undocumented manual setup",
+    "expected": "A supported audio attachment reaches the packaged hook, automatic language produces non-empty transcript text in the correct chat, the instruction is preserved once, and no terminal or undocumented setup is needed. Keep FAIL until the complete composer flow is observed.",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
   {
@@ -997,7 +998,12 @@
     "scope": "native",
     "title": "Native speech model selector after host fix",
     "preconditions": "Installed multi-model plugin; LM Studio build with bug #2365 resolved; two chats",
-    "steps": ["Open WhisperBridge settings in chat A", "select a non-default model and language", "open chat B and keep defaults", "restart LM Studio and reopen both chats"],
+    "steps": [
+      "Open WhisperBridge settings in chat A",
+      "select a non-default model and language",
+      "open chat B and keep defaults",
+      "restart LM Studio and reopen both chats"
+    ],
     "expected": "Selector shows friendly purpose, model, size, memory, and license details; each chat retains its own model and language after restart",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1009,7 +1015,12 @@
     "scope": "native",
     "title": "Selected model first-use download",
     "preconditions": "Selected model absent; adequate disk; network connected",
-    "steps": ["Select a model without sending", "confirm no files or network activity", "attach audio and Send", "observe download progress and completion"],
+    "steps": [
+      "Select a model without sending",
+      "confirm no files or network activity",
+      "attach audio and Send",
+      "observe download progress and completion"
+    ],
     "expected": "Selection is passive; Send checks disk, shows named percentage progress, verifies every file, and activates only the complete revision",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1021,7 +1032,12 @@
     "scope": "native",
     "title": "Multi-file download cancellation and retry",
     "preconditions": "Large multi-file MLX model absent; network connected",
-    "steps": ["Start first-use audio Send", "cancel during a later file", "inspect model store", "retry Send"],
+    "steps": [
+      "Start first-use audio Send",
+      "cancel during a later file",
+      "inspect model store",
+      "retry Send"
+    ],
     "expected": "No partial revision or prompt activates; staging data is cleaned; retry verifies one complete snapshot and transcribes once",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1033,7 +1049,10 @@
     "scope": "native",
     "title": "Offline cached model reuse",
     "preconditions": "At least one Whisper and one MLX model verified locally; network disconnected",
-    "steps": ["Restart LM Studio offline", "send one audio prompt with each cached model"],
+    "steps": [
+      "Restart LM Studio offline",
+      "send one audio prompt with each cached model"
+    ],
     "expected": "Both complete without a download attempt or global cache access and produce one transcript each",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1045,7 +1064,11 @@
     "scope": "native",
     "title": "Model switching across concurrent chats",
     "preconditions": "Two chats; two verified models; distinct audio fixtures",
-    "steps": ["Select different models in each chat", "send both audio prompts concurrently", "inspect status, transcript, and process cleanup"],
+    "steps": [
+      "Select different models in each chat",
+      "send both audio prompts concurrently",
+      "inspect status, transcript, and process cleanup"
+    ],
     "expected": "Each chat uses its selected model; no duplicate download or cross-chat status/text; each helper exits and releases model memory",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1057,7 +1080,9 @@
     "scope": "native",
     "title": "Unsupported model language blocks early",
     "preconditions": "English-only Moonshine selected; French selected; Moonshine absent locally",
-    "steps": ["Attach French audio and Send"],
+    "steps": [
+      "Attach French audio and Send"
+    ],
     "expected": "A compatibility error recommends Auto or a compatible profile before network, model download, or helper activity",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1069,7 +1094,11 @@
     "scope": "native",
     "title": "Enabled model quality matrix",
     "preconditions": "Every selectable checkpoint downloaded and hashed; licensed English and family-specific multilingual references",
-    "steps": ["Run the 30-second English fixture on every selectable checkpoint", "run one non-English fixture per multilingual family", "score normalized raw output"],
+    "steps": [
+      "Run the 30-second English fixture on every selectable checkpoint",
+      "run one non-English fixture per multilingual family",
+      "score normalized raw output"
+    ],
     "expected": "English WER <=20%; multilingual-family WER <=25%; exact revision, hash, transcript, and score recorded for every selector option",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1080,9 +1109,12 @@
     "priority": "P1",
     "scope": "native",
     "title": "Enabled model performance and release",
-    "preconditions": "M4 Max reference host; every selectable checkpoint cached; 30-second fixture",
-    "steps": ["Measure cold start, warm runtime, peak RSS, installed size, and helper exit for each model serially"],
-    "expected": "Every model is faster than real time on the reference host; helper exits after each prompt; recorded memory fits the selector recommendation",
+    "preconditions": "M4 Max reference host; every selectable checkpoint cached; licensed 30-second fixture and adjudicated reference",
+    "steps": [
+      "Measure cold start, warm runtime, peak RSS, installed size, and helper exit for each model serially",
+      "Run Fast, Balanced, and Beam Search three times each on the default Whisper model, alternating order on the same fixture; record WER, runtime, and peak RSS per run"
+    ],
+    "expected": "Every model is faster than real time on the reference host; helper exits after each prompt; recorded memory fits the selector recommendation; any preset speed or quality claim is supported by the three-run results and is labeled for this reference host",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
   {
@@ -1093,7 +1125,11 @@
     "scope": "native",
     "title": "Native context overflow with selected model",
     "preconditions": "Cached speech model; long fixture; small-context LM Studio text model; unrelated attachment",
-    "steps": ["Send typed instruction, long audio, and unrelated attachment", "observe overflow", "switch to a larger-context text model and retry"],
+    "steps": [
+      "Send typed instruction, long audio, and unrelated attachment",
+      "observe overflow",
+      "switch to a larger-context text model and retry"
+    ],
     "expected": "Overflow sends no prompt, consumes no attachment, and preserves instruction; retry inserts one transcript and retains the unrelated attachment",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1105,7 +1141,12 @@
     "scope": "native",
     "title": "Multi-model plugin update and storage retention",
     "preconditions": "Prior plugin installed with verified Whisper and MLX models; current candidate available",
-    "steps": ["Update plugin", "restart LM Studio", "transcribe with both retained models", "remove one model through documented storage management"],
+    "steps": [
+      "Update plugin",
+      "restart LM Studio",
+      "transcribe with both retained models",
+      "remove one model through documented storage management"
+    ],
     "expected": "Update reuses valid revisions offline; removed model alone is reclaimed and downloads again on later use; other models and chats remain intact",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1117,7 +1158,11 @@
     "scope": "native",
     "title": "Prompt directive selection and chat persistence",
     "preconditions": "Installed plugin on LM Studio 0.4.24; two chats; non-default model cached",
-    "steps": ["In chat A, attach audio and send /wb model=better language=en filename=off plus an instruction", "verify the command is absent and the visible settings line is correct", "send later audio in chat A without a command, then send audio in chat B"],
+    "steps": [
+      "In chat A, attach audio and send /wb model=better language=en filename=off plus an instruction",
+      "verify the command is absent and the visible settings line is correct",
+      "send later audio in chat A without a command, then send audio in chat B"
+    ],
     "expected": "Chat A reuses its chosen settings; chat B uses defaults; no directive reaches the language model; each transcript identifies the resolved settings",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1129,7 +1174,11 @@
     "scope": "native",
     "title": "Application-wide default, restart, and reset",
     "preconditions": "Installed plugin; two chats; writable WhisperBridge data directory",
-    "steps": ["Send attached audio with /wb default model=smallest filename=off", "restart LM Studio and send command-free audio in a new chat", "send attached audio with /wb default reset, restart, and test another new chat"],
+    "steps": [
+      "Send attached audio with /wb default model=smallest filename=off",
+      "restart LM Studio and send command-free audio in a new chat",
+      "send attached audio with /wb default reset, restart, and test another new chat"
+    ],
     "expected": "The saved default survives restart and applies across chats; reset restores Base/Auto/filename-on defaults; settings writes are complete and contain no partial files",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1141,7 +1190,9 @@
     "scope": "native",
     "title": "Invalid fallback command blocks early",
     "preconditions": "Installed plugin; selected model absent locally",
-    "steps": ["Attach audio and try an unknown key, model, language, filename value, and gated model ID"],
+    "steps": [
+      "Attach audio and try an unknown key, model, language, filename value, and gated model ID"
+    ],
     "expected": "Each send gives a useful example and View README direction before settings writes, network, model download, helper launch, prompt mutation, or attachment consumption",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1153,7 +1204,11 @@
     "scope": "native",
     "title": "Failed global command preserves prior defaults",
     "preconditions": "Existing global default; cancellable download and context-overflow fixtures",
-    "steps": ["Issue a different /wb default command and cancel its transcription", "repeat with a transcription or context-validation failure", "restart and transcribe without a command"],
+    "steps": [
+      "Issue a different /wb default command and cancel its transcription",
+      "repeat with a transcription or context-validation failure",
+      "restart and transcribe without a command"
+    ],
     "expected": "Failed or canceled sends do not replace the prior global settings; original text and attachments remain intact",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
   },
@@ -1165,8 +1220,312 @@
     "scope": "native",
     "title": "Native selector and fallback parity",
     "preconditions": "LM Studio build with bug #2365 resolved; native configuration fields visible",
-    "steps": ["Transcribe with a model/language/filename combination selected natively", "repeat in another chat with the equivalent /wb directive"],
+    "steps": [
+      "Transcribe with a model/language/filename combination selected natively",
+      "repeat in another chat with the equivalent /wb directive"
+    ],
     "expected": "Both paths resolve the same catalog model, helper request, transcript format, language behavior, and filename behavior",
     "evidence": "Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths."
+  },
+  {
+    "id": "QA-079",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Library entry actions and independent duplication",
+    "preconditions": "Transcript Studio Library with one entry backed by managed audio",
+    "steps": [
+      "Open the entry and exercise Rename, Favorite, Get Info, Reveal Managed Audio, Duplicate, and Close",
+      "commit a trimmed name with Return and cancel another rename with Escape",
+      "edit the duplicate and restart the app"
+    ],
+    "expected": "Names are 1\u2013200 characters and may repeat; the duplicate has new transcript, speaker, segment, and word IDs but shares managed audio; edits remain independent after restart",
+    "evidence": "Record candidate/OS versions, actual result, and workspace-relative screenshot/log/database-inspection paths."
+  },
+  {
+    "id": "QA-080",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Close save, revert, cancel, and failure handling",
+    "preconditions": "One Library entry and one externally saved .whisperbridge project; injectable persistence failure",
+    "steps": [
+      "Close an unchanged entry and cancel before confirming",
+      "change content, speakers, reader state, and Library metadata and allow autosave",
+      "exercise Save & Close, Revert & Close, Cancel, and injected save/revert failure for Library and project-backed sessions"
+    ],
+    "expected": "Revert restores the complete session-opening snapshot despite autosave; Cancel and failures keep the entry open; external project content changes only for the explicit Save/Revert choice",
+    "evidence": "Record candidate/OS versions, actual result, and workspace-relative screenshot/log/project-comparison paths."
+  },
+  {
+    "id": "QA-081",
+    "use_case": "UC-06",
+    "requirement": "R06",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Library multi-select and bulk export",
+    "preconditions": "At least three entries, including duplicate display names; writable chosen destination",
+    "steps": [
+      "Select non-contiguous entries and duplicate, favorite, and unfavorite them",
+      "bulk export each supported format",
+      "cancel one export and inject one per-entry failure"
+    ],
+    "expected": "Work runs serially off the main thread with progress; existing files are not overwritten; filenames are collision-safe; cancellation and per-entry errors preserve successful exports",
+    "evidence": "Record candidate/OS versions, actual result, and workspace-relative screenshot/log/export-tree paths."
+  },
+  {
+    "id": "QA-082",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Library Trash lifecycle and active-entry unload",
+    "preconditions": "Multiple active entries, including the currently open entry",
+    "steps": [
+      "Move inactive and active entries to Trash",
+      "search Active and Trash scopes and restore one entry",
+      "cancel Delete Permanently once, then confirm it and Empty Trash"
+    ],
+    "expected": "The active entry completes close handling and unloads playback, waveform, selection, and project scope; active search excludes trash; restore preserves content; permanent actions require confirmation",
+    "evidence": "Record candidate/OS versions, actual result, and workspace-relative screenshot/log/database-inspection paths."
+  },
+  {
+    "id": "QA-083",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Shared managed-audio reference cleanup",
+    "preconditions": "Active and trashed Library entries referencing one managed audio asset; injectable transaction failure",
+    "steps": [
+      "Permanently delete references one at a time",
+      "verify the asset after each deletion",
+      "delete the final reference",
+      "repeat with an injected failure"
+    ],
+    "expected": "Managed audio remains while any active or trashed reference exists and is removed only after the final permanent deletion; failures leave transcript, FTS, and media state consistent",
+    "evidence": "Record candidate/OS versions, actual result, and workspace-relative log/database/media-tree paths."
+  },
+  {
+    "id": "QA-084",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "External files remain independent of Library actions",
+    "preconditions": "Imported source recording, saved .whisperbridge project, and exports for a Library entry",
+    "steps": [
+      "Rename, duplicate, trash, restore, permanently delete, and empty the related Library entries",
+      "compare every external file with its baseline"
+    ],
+    "expected": "Source recording, project filename and content, and prior exports remain unchanged; no Library action writes outside the managed Library directory",
+    "evidence": "Record candidate/OS versions, actual result, hashes, and workspace-relative screenshot/log paths."
+  },
+  {
+    "id": "QA-085",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Multitrack monitoring and long-session playback",
+    "preconditions": "Packaged signed build, headphones, and a two-hour project with at least 16 populated tracks",
+    "steps": [
+      "Play, seek, loop, mute, solo, and adjust effects for at least 60 minutes",
+      "monitor for underruns, drift, clipping, feedback, and memory growth"
+    ],
+    "expected": "Playback remains synchronized and responsive without audible underruns, feedback, runaway memory, or stale meters",
+    "evidence": "Record build/OS/audio-device versions, actual result, screenshots, activity trace, and project-local logs."
+  },
+  {
+    "id": "QA-086",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Speech processing perceived quality",
+    "preconditions": "Licensed dry-speech, noisy-speech, sibilant-speech, and clipped-speech fixtures plus calibrated headphones",
+    "steps": [
+      "A/B bypass the gate, de-esser, EQ, compressor, and limiter",
+      "compare preview with exported WAV"
+    ],
+    "expected": "Controls produce useful artifact-free speech processing and preview matches the rendered export within the documented meter tolerance",
+    "evidence": "Record fixture licenses, settings, listener notes, exported files, and meter captures."
+  },
+  {
+    "id": "QA-087",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "VoiceOver multitrack editing",
+    "preconditions": "Packaged signed build, VoiceOver enabled, project containing tracks, clips, markers, and stale transcript ranges",
+    "steps": [
+      "Navigate every track and clip",
+      "perform split, trim, move, mute, solo, effects, undo, export, and stale-range review without a pointer"
+    ],
+    "expected": "Every control has a stable role, name, value, state, and keyboard path; timeline position and stale transcript state are announced",
+    "evidence": "Record build/OS versions, VoiceOver transcript, screenshots, and issues."
+  },
+  {
+    "id": "QA-088",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Microphone recording into an armed track",
+    "preconditions": "Microphone permission, headphones, and a project with one armed track",
+    "steps": [
+      "Record at the playhead",
+      "stop, play, edit, undo, save, close, and reopen the project"
+    ],
+    "expected": "One new non-destructive clip appears at the playhead on the armed track and survives project round-trip without feedback or source loss",
+    "evidence": "Record hardware/build/OS versions, permission state, waveform screenshot, project hash, and audio result."
+  },
+  {
+    "id": "QA-089",
+    "use_case": "UC-06",
+    "requirement": "R06",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Professional audio export interoperability",
+    "preconditions": "Project with fades, speed/pitch, processing, mono/stereo sources, and an independent audio editor",
+    "steps": [
+      "Export every WAV/AIFF bit depth, M4A bitrate, channel count, and sample rate",
+      "open and measure every result independently"
+    ],
+    "expected": "Every file opens with the requested format, duration, channels, rate, loudness, and no clipped or missing tail frames; existing files are not overwritten",
+    "evidence": "Record hashes, independent probe output, listening notes, and project-local render logs."
+  },
+  {
+    "id": "QA-090",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P0",
+    "scope": "native",
+    "title": "Version-one to multitrack project migration",
+    "preconditions": "Archived version-one projects including large embedded media and edited transcripts",
+    "steps": [
+      "Open without saving and compare the original hash",
+      "edit and save",
+      "reopen as version two and inspect media, timeline, transcript anchors, and workspace state"
+    ],
+    "expected": "Opening is read-only; first save is atomic; failures preserve the original; successful migration creates one track and one clip with no content loss",
+    "evidence": "Record before/after hashes, database inspection, screenshots, and injected-failure logs."
+  },
+  {
+    "id": "QA-091",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Packaged multitrack resource use",
+    "preconditions": "Packaged signed build and 32-track/1000-clip project with 2 GiB of embedded source media",
+    "steps": [
+      "Measure idle launch",
+      "scroll and zoom the timeline",
+      "play for 15 minutes",
+      "render mix and stems",
+      "close the project"
+    ],
+    "expected": "No media is eagerly decoded, UI stays responsive, caches remain bounded, render cancellation cleans partial output, and memory returns after close",
+    "evidence": "Record wall times, peak RSS, cache sizes, Instruments traces, and project-local logs."
+  },
+  {
+    "id": "QA-092",
+    "use_case": "UC-20",
+    "requirement": "R12",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Prompt recipe fidelity and transcript preservation",
+    "preconditions": "Installed plugin, supported local language model, and a licensed reference recording containing names, amounts, dates, negations, and assigned actions",
+    "steps": [
+      "Send the same audio with recipe=summary, recipe=action-items, and recipe=draft-email",
+      "Inspect each transformed user message in chat history",
+      "Compare model outputs with the reference; check factual claims, owners, dates, amounts, and commitments"
+    ],
+    "expected": "The user instruction and original transcript appear once and remain unchanged; the selected recipe instruction is explicit in the sent message; summaries preserve critical facts, owners and dates are included only when stated, and email drafts add no unsupported commitments. A pre-send preview is not claimed because the host hook runs after Send.",
+    "evidence": "Record fixture license/hash, model and LM Studio versions, sanitized transformed-message screenshot, raw reference comparison, and critical-word errors."
+  },
+  {
+    "id": "QA-093",
+    "use_case": "UC-18",
+    "requirement": "R07",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Ordered batch queue cancellation and recovery",
+    "preconditions": "Installed Transcript Studio, verified speech model, three valid recordings, and one replaceable corrupt-audio fixture",
+    "steps": [
+      "Drop the valid recordings together, reorder queued jobs, and add another recording while the queue is active",
+      "Cancel one active job and confirm the next job starts; retry the cancelled job",
+      "Let the corrupt fixture fail, replace its source file with valid audio at the same path, and retry it",
+      "Remove finished queue rows and inspect Library entries and managed audio"
+    ],
+    "expected": "Jobs execute serially in displayed pending order; newly queued work is picked up; cancel and retry affect only the selected job; each completed source creates one distinct transcript with the correct filename and audio; removing a finished queue row leaves its Library record intact. Whisper cancellation stops inference; MLX cancellation discards its result after the current synchronous generation call returns.",
+    "evidence": "Record source and output hashes, queue screenshots, job state transitions, transcript IDs, and workspace-relative logs."
+  },
+  {
+    "id": "QA-094",
+    "use_case": "UC-18",
+    "requirement": "R07",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Batch queue restart and missing-source recovery",
+    "preconditions": "Installed Transcript Studio, verified speech model, two valid recordings, and a workspace-local Library",
+    "steps": [
+      "Queue both recordings and close the app while one job is active or pending",
+      "Relaunch and inspect the restored queue, then move one source file so its saved bookmark no longer resolves",
+      "Relink the missing source, resume pending work, and inspect Library entries after completion"
+    ],
+    "expected": "Unfinished jobs return as interrupted; completed transcripts are not repeated; a missing recording offers source relinking; resuming produces one transcript per job and preserves queue order",
+    "evidence": "Record app/build/OS, job IDs and states before/after restart, source/transcript IDs, queue and Library screenshots, and workspace-relative logs."
+  },
+  {
+    "id": "QA-095",
+    "use_case": "UC-18",
+    "requirement": "R08",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Transcript Trash retention and privacy boundary",
+    "preconditions": "Library seeded with an expired trashed entry, a recent trashed entry, and an active entry; LM Studio chat with a saved transcript message",
+    "steps": [
+      "Choose 30-day retention and accept the confirmation; relaunch Transcript Studio",
+      "Inspect the active Library, Trash, managed audio folder, and existing LM Studio chat history",
+      "Choose 90 days, then return to Keep until I empty Trash and inspect the selected policy"
+    ],
+    "expected": "Only expired entries already in Trash and unshared managed audio are permanently removed; recent Trash and active entries remain; LM Studio chat history is unchanged; the user can select all three retention policies",
+    "evidence": "Record seeded timestamps, audio hashes and reference counts, before/after Library IDs, policy selections, LM Studio/build versions, screenshots, and workspace-relative logs."
+  },
+  {
+    "id": "QA-096",
+    "use_case": "UC-01",
+    "requirement": "R09",
+    "priority": "P1",
+    "scope": "native",
+    "title": "First-run guidance and accessible setup",
+    "preconditions": "Fresh app storage, no installed speech model, VoiceOver enabled, keyboard-only input, and enlarged system text",
+    "steps": [
+      "Launch and follow the three-step welcome guide using keyboard navigation",
+      "Open speech model selection, inspect the recommended starting model, then return to the welcome screen",
+      "Navigate import, queue status, Privacy & Storage, and transcript retention controls with VoiceOver"
+    ],
+    "expected": "The next setup action is clear; controls expose stable names, roles, states and keyboard focus; queue progress/status and storage/privacy boundaries are announced without relying on color",
+    "evidence": "Record build/OS, VoiceOver transcript, focus order, enlarged-text screenshots, model selection, and workspace-relative notes."
+  },
+  {
+    "id": "QA-097",
+    "use_case": "UC-01",
+    "requirement": "R11",
+    "priority": "P1",
+    "scope": "native",
+    "title": "Hosted native macOS build gate",
+    "preconditions": "Pull request or manual CI run on the supported macOS runner with a clean checkout",
+    "steps": [
+      "Run scripts/ci-plugin.sh and scripts/ci-native.sh through the GitHub Actions workflow",
+      "Inspect retained build logs, result bundles, helper architecture, and protocol preflight output"
+    ],
+    "expected": "Plugin build/tests and native app/helper/unit tests pass; the helper contains arm64 and returns the expected protocol-v3 malformed-request response; all build caches, logs, and result bundles are retained under the repository artifact directory",
+    "evidence": "Record workflow URL/commit, runner and Xcode versions, test summaries, helper architecture, protocol output, and workspace-relative artifact paths."
   }
 ]

@@ -50,7 +50,7 @@ export function modelDirectory(model: ModelDescriptor, environment: NodeJS.Proce
 }
 
 export function modelPayloadDirectory(model: ModelDescriptor, root: string): string {
-  if (model.engine === "whisperCpp") return root;
+  if (model.engine === "whisperCpp" || model.engine === "nemotron") return root;
   return path.join(root, "mlx-audio", model.repository.replaceAll("/", "_"));
 }
 
@@ -60,7 +60,9 @@ function assertSafeDescriptor(model: ModelDescriptor): void {
     throw new Error("The speech model is not pinned to an immutable revision.");
   }
   for (const file of model.files) {
-    if (path.isAbsolute(file.path) || file.path.split("/").some(component => component === ".." || component === "")) {
+    const sourcePath = file.sourcePath ?? file.path;
+    if (path.isAbsolute(file.path) || file.path.split("/").some(component => component === ".." || component === "") ||
+        path.isAbsolute(sourcePath) || sourcePath.split("/").some(component => component === ".." || component === "")) {
       throw new Error("The speech model manifest contains an unsafe file path.");
     }
     if (file.sizeBytes <= 0 || !/^[a-f0-9]{64}$/.test(file.sha256)) {
@@ -250,6 +252,9 @@ export async function ensureModel(
 ): Promise<string> {
   assertSafeDescriptor(model);
   if (!model.available) throw new Error(model.unavailableReason ?? "The selected speech model is unavailable.");
+  if (model.minimumMemoryBytes && os.totalmem() < model.minimumMemoryBytes) {
+    throw new Error("Nemotron requires at least 32 GB of unified memory.");
+  }
   const finalRoot = modelDirectory(model, environment);
   await mkdir(path.dirname(finalRoot), { recursive: true, mode: 0o700 });
   if (await verifiedModel(model, finalRoot, signal)) return finalRoot;
@@ -268,4 +273,13 @@ export async function ensureModel(
     job = created;
   }
   return await waitForJob(job, signal, onProgress);
+}
+
+export async function isModelInstalled(
+  model: ModelDescriptor,
+  signal: AbortSignal,
+  environment: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  assertSafeDescriptor(model);
+  return await verifiedModel(model, modelDirectory(model, environment), signal);
 }

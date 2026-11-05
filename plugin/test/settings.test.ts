@@ -25,12 +25,13 @@ const base: ResolvedSpeechSettings = {
   modelID: "whisper-base-multilingual",
   language: "auto",
   includeFilename: true,
-  diarization: false,
+  diarization: true,
   timestampGranularity: "segment",
   compact: false,
   removeFillers: false,
   saveToLibrary: false,
   preset: "balanced",
+  promptRecipe: "none",
   strategy: "greedy",
   beamSize: 5,
   greedyBestOf: 5,
@@ -74,8 +75,25 @@ test("parses transcript-studio controls, decoder options, and a bounded selectio
   if (prompted?.kind === "chat") assert.equal(prompted.update.initialPrompt, "Keep NASA uppercase");
 });
 
-test("resolves every alias and exact available catalog identifier", () => {
-  for (const [alias, id] of Object.entries(MODEL_COMMAND_ALIASES)) assert.equal(resolveModelName(alias).id, id);
+test("parses output recipes as per-chat and global settings", () => {
+  assert.deepEqual(parseDirective("/wb recipe=action-items\nProcess this"), {
+    kind: "chat", update: { promptRecipe: "action-items" }, instruction: "Process this"
+  });
+  assert.equal(parseDirective("/wb default recipe=draft-email\n")?.kind, "global");
+  assert.throws(() => parseDirective("/wb recipe=fiction\nProcess this"), /Recipe must be/);
+  const recipe = resolveSettings({
+    directive: parseDirective("/wb recipe=summary\nSummarize"), history: null, ui: inheritedUI,
+    global: { version: 3 }
+  });
+  assert.equal(recipe.promptRecipe, "summary");
+  assert.equal(parseSettingsMarker(`${TRANSCRIPT_MARKER}\n${formatSettingsLine(recipe)}`)?.promptRecipe, "summary");
+});
+
+test("resolves every available alias and exact available catalog identifier", () => {
+  for (const [alias, id] of Object.entries(MODEL_COMMAND_ALIASES)) {
+    if (AVAILABLE_MODELS.some(model => model.id === id)) assert.equal(resolveModelName(alias).id, id);
+    else assert.throws(() => resolveModelName(alias), /unavailable|awaiting a verified native app/i);
+  }
   assert.deepEqual(AVAILABLE_MODEL_IDS, AVAILABLE_MODELS.map(model => model.id));
   for (const model of AVAILABLE_MODELS) assert.equal(resolveModelName(model.id), model);
 });
@@ -152,14 +170,26 @@ test("writes, merges, reloads, and resets global settings atomically", async () 
   ]);
   await saveGlobalSettings({ includeFilename: false }, environment);
   assert.deepEqual(await loadGlobalSettings(environment), {
-    version: 2,
+    version: 3,
     modelID: "whisper-small-q5",
     language: "fr",
-    includeFilename: false
+    includeFilename: false,
+    promptRecipe: "none"
   });
   assert.doesNotMatch(await readFile(settingsFilePath(environment), "utf8"), /partial/);
   await saveGlobalSettings(null, environment);
-  assert.deepEqual(await loadGlobalSettings(environment), { version: 2 });
+  assert.deepEqual(await loadGlobalSettings(environment), { version: 3, promptRecipe: "none" });
+});
+
+test("upgrades existing version 2 settings with the default recipe", async () => {
+  const root = path.resolve("..", ".build-artifacts", "settings-v2-upgrade-test");
+  const environment = { WHISPERBRIDGE_DATA_DIR: root };
+  await rm(root, { recursive: true, force: true });
+  await mkdir(root, { recursive: true });
+  await writeFile(settingsFilePath(environment), JSON.stringify({ version: 2, language: "fr", includeFilename: false }));
+  assert.deepEqual(await loadGlobalSettings(environment), {
+    version: 3, language: "fr", includeFilename: false, promptRecipe: "none"
+  });
 });
 
 test("rejects corrupt global settings instead of silently changing intent", async () => {

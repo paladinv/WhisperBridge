@@ -111,13 +111,11 @@ actor WhisperEngine {
         if cancellation.isCancelled { throw CancellationError() }
         guard resultCode == 0 else { throw AppFailure.transcriptionFailed }
 
-        var parts: [String] = []
         var segments: [TranscriptSegment] = []
         for index in 0..<whisper_full_n_segments(context) {
             let part = String(cString: whisper_full_get_segment_text(context, index))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !part.isEmpty else { continue }
-            parts.append(part)
             let start = timeOffset + Double(whisper_full_get_segment_t0(context, index)) / 100
             let end = timeOffset + Double(whisper_full_get_segment_t1(context, index)) / 100
             var words: [TranscriptWord] = []
@@ -136,7 +134,8 @@ actor WhisperEngine {
             }
             segments.append(TranscriptSegment(start: start, end: max(start, end), rawText: part, words: words))
         }
-        let text = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        segments = TranscriptQualityFilter.removingPathologicalRepetitions(from: segments)
+        let text = segments.map(\.rawText).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AppFailure.noSpeech }
 
         let languageID = whisper_full_lang_id(context)

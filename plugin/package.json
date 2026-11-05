@@ -10,6 +10,8 @@
     "install:local": "lms dev --install",
     "test": "node --import tsx --test test/*.test.ts",
     "test:model-smoke": "node --import tsx test/model-smoke.ts",
+    "benchmark:presets": "node --import tsx scripts/benchmark-presets.ts",
+    "benchmark:corpus": "node --import tsx scripts/benchmark-corpus.ts",
     "test:integration:lmstudio": "node --import tsx test/lmstudio-integration.ts"
   },
   "license": "MIT",

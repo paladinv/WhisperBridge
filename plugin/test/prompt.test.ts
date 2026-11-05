@@ -14,6 +14,7 @@ const settings = {
   removeFillers: false,
   saveToLibrary: false,
   preset: "balanced" as const,
+  promptRecipe: "none" as const,
   strategy: "greedy" as const,
   beamSize: 5,
   greedyBestOf: 5,
@@ -52,6 +53,16 @@ test("supports an audio-only prompt and optional filename", () => {
   const result = formatPrompt("   ", "Spoken note", "private.m4a", { ...settings, includeFilename: false });
   assert.doesNotMatch(result, /User request/);
   assert.doesNotMatch(result, /private\.m4a/);
+});
+
+test("adds an explicit recipe while retaining the unmodified transcript and user request", () => {
+  const rawTranscript = "Nora will send the revised budget on Friday.";
+  const result = formatPrompt("Please keep this brief.", rawTranscript, "meeting.wav", { ...settings, promptRecipe: "action-items" });
+  assert.match(result, /User request:\nPlease keep this brief\./);
+  assert.match(result, /Output recipe: Action items/);
+  assert.match(result, /owner or due date only when the transcript states it/);
+  assert.match(result, new RegExp(`--- BEGIN WHISPERBRIDGE TRANSCRIPT ---\\n${rawTranscript}\\n--- END WHISPERBRIDGE TRANSCRIPT ---`));
+  assert.deepEqual(parseSettingsMarker(result), { ...settings, promptRecipe: "action-items" });
 });
 
 test("rejects an empty transcript", () => {

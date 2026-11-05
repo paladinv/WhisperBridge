@@ -45,11 +45,25 @@ export function formatPrompt(
   if (cleanInstruction) {
     sections.push(`User request:\n${cleanInstruction}`);
   }
+  const recipe = outputRecipe(settings.promptRecipe ?? "none");
+  if (recipe) sections.push(recipe);
   const source = settings.includeFilename ? ` from “${safeDisplayName(filename)}”` : "";
   sections.push(
     `Audio transcript${source}:\n--- BEGIN WHISPERBRIDGE TRANSCRIPT ---\n${cleanTranscript}\n--- END WHISPERBRIDGE TRANSCRIPT ---`
   );
   return sections.join("\n\n");
+}
+
+function outputRecipe(recipe: NonNullable<ResolvedSpeechSettings["promptRecipe"]>): string | null {
+  switch (recipe) {
+    case "none": return null;
+    case "summary":
+      return "Output recipe: Summary\nWrite a concise summary in the transcript's language. Preserve important decisions, names, dates, and amounts. Use only facts in the transcript and identify unclear details.";
+    case "action-items":
+      return "Output recipe: Action items\nList action items as bullets. Include an owner or due date only when the transcript states it; otherwise write \"not specified\". Use only facts in the transcript.";
+    case "draft-email":
+      return "Output recipe: Draft email\nDraft a concise email in the transcript's language. Preserve names, dates, and amounts. Use bracketed placeholders for missing recipients or details, and do not invent commitments.";
+  }
 }
 
 const fillerPattern = /\b(?:um+|uh+|erm|er)\b[,.]?\s*/gi;

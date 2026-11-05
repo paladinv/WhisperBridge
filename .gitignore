@@ -1,5 +1,6 @@
 .DS_Store
 .build-artifacts/
+.codex-artifacts/
 __pycache__/
 *.pyc
 qa/private-fixtures/

@@ -70,3 +70,35 @@ test("downloads once, verifies, shares concurrent work, and repairs corruption",
     globalThis.fetch = originalFetch;
   }
 });
+
+test("downloads from sourcePath while preserving the nested install path", async () => {
+  const root = path.resolve("..", ".build-artifacts", "node-model-source-path-test");
+  const environment = { WHISPERBRIDGE_DATA_DIR: root };
+  const model: ModelDescriptor = {
+    ...fixtureModel,
+    id: "source-path-fixture",
+    files: [{
+      ...fixtureModel.files[0],
+      path: "repository-folder/model.bin",
+      sourcePath: "model.bin"
+    }]
+  };
+  await rm(root, { recursive: true, force: true });
+  await mkdir(root, { recursive: true });
+  const originalFetch = globalThis.fetch;
+  let requestedURL = "";
+  globalThis.fetch = async input => {
+    requestedURL = String(input);
+    return new Response(payload, { headers: { "content-length": String(payload.length) } });
+  };
+  try {
+    const installedRoot = await ensureModel(model, new AbortController().signal, () => {}, environment);
+    assert.equal(
+      requestedURL,
+      `https://huggingface.co/${model.repository}/resolve/${model.revision}/model.bin`
+    );
+    assert.deepEqual(await readFile(path.join(installedRoot, "repository-folder", "model.bin")), payload);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

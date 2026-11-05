@@ -50,6 +50,17 @@
                ReferencedContainer = "container:WhisperBridge.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "072423BA26A2EB23E12580A6"
+               BuildableName = "WhisperBridgeUITests.xctest"
+               BlueprintName = "WhisperBridgeUITests"
+               ReferencedContainer = "container:WhisperBridge.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>

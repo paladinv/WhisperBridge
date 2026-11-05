@@ -1,5 +1,9 @@
 # Implementation regression report
 
+## Nemotron 3.5 Transcribe addendum
+
+Date: 2026-11-02. The pinned local runtime, model catalog, shared Swift adapter, plugin request path, and packaging sources were added. The profile remains unavailable in both selectors until the Xcode distribution and LM Studio attachment gate passes. Plugin TypeScript build and 60/60 plugin tests passed; direct runtime smoke, repository-local SwiftPM Core build, direct arm64 app/helper engineering builds, and a real protocol-v3 helper Nemotron smoke passed. Xcode package resolution and Swift macro subprocess sandbox failures were repaired with invocation flags. The Xcode build now reaches Metal compilation, where Xcode's wrapper reports a missing Metal Toolchain. Native XCTest, Xcode-packaged distributions, and the product workflow were not run. No product QA result changed to PASS. Exact artifacts, hashes, and limitations are recorded in [`evidence/nemotron-20261102.md`](evidence/nemotron-20261102.md).
+
 Date: 2026-09-14. Host: Apple M4 Max MacBook Pro, macOS 26.4.1. Toolchain: Xcode 26.4.1 (17E202). Configuration: arm64 Debug with code signing disabled for the application build.
 
 ## Scope and affected groups
@@ -109,6 +113,14 @@ The official LM Studio installer updated `paladinv/whisperbridge` from LM Studio
 Before cleanup, reusable Derived Data was 312,056 KiB and the release-helper Derived Data was 2,139,272 KiB, both below 10 GiB. Large downloaded checkpoint fixtures and failed/intermediate result artifacts are removed only after the final verification step; retained final evidence remains repository-local.
 
 The final audit then added the missing `mlx-audio-swift` declaration to `project.yml` and regenerated the checked-in Xcode project. Because that changed the recorded project fingerprint, a new `build-for-testing` receipt was required. It succeeded in about 6.8 seconds of command wall time; the extracted action duration was 1.63 seconds with zero errors and warnings. The post-generation `test-without-building` milestone reused that receipt and passed the same 11 expected selectors: 11 passed, 0 failed, 0 missing, 0 unexpected, and 0 unrun. This supersedes the prior final native milestone as the completion result.
+
+## Recovery, retention, and CI addendum
+
+Date: 2026-09-28. The ordered queue now archives pending jobs and security-scoped source bookmarks in the local Library directory. Missing or moved recordings are surfaced for relinking. Transcript completion and its batch job ID commit in one SQLite transaction, preventing an app restart between transcript save and queue cleanup from creating a duplicate transcript. Transcript Studio also offers confirmed 30/90-day cleanup for entries already in Trash, with manual retention as the default, plus first-run guidance and accessible queue/privacy controls.
+
+Added a hosted macOS workflow that builds/tests the plugin and native app/helper, checks the helper's arm64 and protocol-v3 preflight, and retains workspace-local logs/result bundles. QA-094 through QA-097 cover restart recovery, Trash retention, accessible setup, and the hosted build gate. The QA catalog validates 97 cases; product QA still records zero PASS results. These new native cases remain NOT_RUN pending the hosted workflow and hands-on packaged-app checks.
+
+The plugin TypeScript build passed and its current complete test run passed 58/58 selectors in 1.02 seconds. `scripts/check_qa.py` passed catalog validation, and `git diff --check` passed. Swift source parsing succeeded, but no Xcode build or XCTest run was started in this update; the previous local Xcode attempt was blocked during SwiftPM initialization by the host cache sandbox. The new hosted native workflow has not run yet. Licensed multilingual quality measurements and the full LM Studio composer flow remain unverified; platform ports remain deferred until Apple Silicon release gates pass.
 
 ## Alternate model-selection addendum
 

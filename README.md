@@ -14,10 +14,11 @@ The repository now contains an LM Studio prompt-preprocessor plugin, a packaged 
 
 - Constant-time bypass for text-only prompts, without model or helper startup
 - WAV, MP3, M4A, AAC, and FLAC attachment detection
-- Prompt-based per-chat and application-wide model selection with 23 Whisper sizes/quantizations plus Moonshine, Parakeet, Cohere, and Granite
+- Prompt-based per-chat and application-wide model selection with 23 Whisper sizes/quantizations plus Moonshine, Parakeet, Cohere, and Granite; Nemotron 3.5 Transcribe is cataloged behind a release gate
 - First-use, multi-file model download with pinned revisions, exact sizes, SHA-256 verification, atomic activation, and safe concurrent reuse
+- Automatic local speaker detection enabled by default, with a per-job opt-out and verified first-use model consent
 - LM Studio status updates and cancellation propagation
-- Packaged Apple silicon Swift/AVFoundation/`whisper.cpp` helper
+- Packaged Apple silicon Swift/AVFoundation/`whisper.cpp` helper and optional NeMo-Speech.cpp runtime
 - Preservation of typed instructions and unrelated attachments
 - Transcript insertion into the sent message and LM Studio history
 
@@ -46,15 +47,22 @@ For current LM Studio beta builds, disable the bundled RAG integration in audio-
 - Local decoding and transcription through the pinned `whisper.cpp` framework
 - Progress and cancellation for audio preparation and transcription
 - SQLite/WAL transcript library with FTS5 full-text and speaker search
+- Professional Library management with rename, duplicate, favorites, multi-selection, bulk export, entry details, and reversible Trash
+- Local retention controls for trashed entries, with separate explanations for Transcript Studio storage and LM Studio chat history
 - Structured segment and word timing, compact display, conservative reversible filler hiding, and segment editing/deletion
-- Manual speaker creation, assignment, split/merge correction, plus optional local FluidAudio diarization on macOS 15+
+- Automatic anonymous speaker labels on macOS 15+, plus manual creation, assignment, rename, and split/merge correction
 - Full-recording or selected-range transcription; range replacement leaves every segment outside the selection unchanged
+- Ordered multi-recording queue with per-job progress, reorder, cancel, retry, restart recovery, and separate Library entries
 - Fast, Balanced, and Accurate decoder presets with validated Whisper advanced controls
 - TXT, Markdown, JSON, CSV, SRT, VTT, and compatible `.tst` project import/export
 - Audio playback, range selection, searchable snippets, and **Copy for LM Studio**
+- Non-destructive multitrack editing with split, trim, lift/ripple delete, copy/paste, concatenate, crossfades, markers, loop-ready transport, per-track mute/solo/arm, gain, pan, and semantic undo/redo
+- Speech processing with clip gain/fades/speed/pitch/reverse/channel controls plus track gate, de-esser, four-band EQ, compressor, limiter, peak/RMS/LUFS metering, loudness normalization, mixdown, and stem export
+- Native WAV (16/24-bit PCM or 32-bit float), AIFF (16/24-bit PCM), and M4A/AAC delivery at 44.1, 48, or 96 kHz
+- Incrementally autosaved `.whisperbridge` project files with embedded media, edits, bookmarks, and resumable playback state
 - macOS App Sandbox, with access limited to files the user chooses
 
-The model download is the only network operation in the core workflow. Audio and transcript text stay on the Mac. Copying text uses the system clipboard, which can sync if Universal Clipboard is enabled.
+The verified speech-model and optional speaker-model downloads are the only network operations in the core workflow. Audio, speaker embeddings, and transcript text stay on the Mac; FluidAudio is forced offline during inference, and no remote telemetry is sent. Bounded local diagnostics retain allowlisted stage codes, versions, outcomes, and coarse timings for up to seven days; they exclude content and private paths. Transcript Studio and the plugin/helper provide separate, explicit single-JSON exports because their sandbox storage is intentionally isolated. Copying text uses the system clipboard, which can sync if Universal Clipboard is enabled.
 
 ## Run the app
 
@@ -67,9 +75,13 @@ Requirements: macOS 14 or newer, Apple silicon, and Xcode 16 or newer.
 1. Clone the repository and open `WhisperBridge.xcodeproj` in Xcode.
 2. Select the **WhisperBridge** scheme and **My Mac** destination.
 3. Run the app.
-4. Choose **Download Model** on first launch, then import an audio file.
+4. Choose **Download Model** on first launch, then import an audio file. **Detect speakers** starts enabled; before its first use, review the exact download size, CC BY 4.0 license, and local destination, then download it or continue without speaker labels.
 5. Select **Transcribe All** or choose a range and select **Transcribe Selection**.
-6. Edit segments and speakers, search the local library, export, or choose **Copy for LM Studio**.
+6. Add tracks and clips in the timeline; split, trim, crossfade, adjust speech processing, record into an armed track, and keep linked transcript timing synchronized.
+7. Edit segments and speakers, or manage Library entries with rename, duplicate, favorites, multi-select export, and Trash. Closing a changed entry lets you save, revert to its opening state, or cancel.
+8. Export a mix, stems, or transcript, or choose **Copy for LM Studio**. Library management never renames or deletes separately saved projects, source recordings, or exports.
+
+Open **More → Privacy & Storage** to choose whether Trash is kept until manually emptied or cleared after 30 or 90 days. Cleanup only applies to items already in Trash; existing LM Studio chat messages are managed by LM Studio.
 
 The expanded prompt syntax includes:
 
@@ -83,9 +95,9 @@ Summarize this meeting.
 Analyze this section.
 ```
 
-`start` and `end` must be supplied together. WhisperBridge inspects the recording and rejects an out-of-range selection before any model download or library write. Advanced decoding values are accepted only for `whisper.cpp` models. Library saving remains off unless `library=on` is selected.
+`start` and `end` must be supplied together. WhisperBridge inspects the recording and rejects an out-of-range selection before any model download or library write. Advanced decoding values are accepted only for `whisper.cpp` models. Library saving remains off unless `library=on` is selected. Speaker detection defaults on; use `diarize=off` for a job that must avoid all diarization model I/O and inference.
 
-The recommended model is about 148 MB. Plugin models are stored under `~/Library/Application Support/LM Studio/WhisperBridge/models/<model-id>/<revision>/`; no model is committed to Git. To reclaim space, quit active transcription and delete only the model-ID directory you no longer want. It will download and verify again if selected later.
+The recommended speech model is about 148 MB. Plugin models are stored under `~/Library/Application Support/LM Studio/WhisperBridge/models/<model-id>/<revision>/`; no model is committed to Git. The speaker model uses `fluid-audio-diarization/1ed7a662fdc7109e36d822db793ee6eebdaf8594/`. To reclaim space, use Transcript Studio's model manager or, for the plugin, quit active transcription and delete only the complete model-ID directory. It downloads and verifies again if selected later.
 
 ## Build and test
 
@@ -95,7 +107,9 @@ The repository includes a repeatable script that keeps Derived Data, Swift modul
 ./scripts/build-and-test.sh
 ```
 
-Twenty XCTest/Swift Testing checks cover file policy, invalid input, PCM conversion, model integrity, edit state, cancellation, SQLite/FTS, archive validation, export formats, real `whisper.cpp` transcription, and performance budgets when the local smoke model and fixture are present. A fresh clone skips the large-model smoke and performance checks that require those local assets.
+The GitHub Actions workflow runs `scripts/ci-plugin.sh` and `scripts/ci-native.sh` on macOS. Both scripts keep their package caches, compiler caches, logs, and result bundles under `.build-artifacts/`; the native gate builds the app and helper, probes helper protocol v3 and arm64 support, then runs the unit test target. The first hosted run is still required before treating that gate as proven.
+
+Focused XCTest/Swift Testing suites cover file policy, invalid input, PCM conversion, model integrity, edit state, cancellation, SQLite/FTS, Library management and cleanup, archive validation, export formats, real `whisper.cpp` transcription, and performance budgets when the local smoke model and fixture are present. Library list/sort/filter/trash/restore performance is measured separately and serially. A fresh clone skips the large-model smoke and performance checks that require those local assets.
 
 The separate QA kit covers novice setup and product behavior that code tests cannot prove:
 

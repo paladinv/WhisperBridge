@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import XCTest
+import WhisperBridgeCore
 final class AudioDecoderTests: XCTestCase {
     func testDecodesWaveToWhisperSampleRate() async throws {
         let url = Self.artifactRoot.appending(path: "decoder-tone.wav")
@@ -13,6 +14,34 @@ final class AudioDecoderTests: XCTestCase {
         XCTAssertEqual(selection.duration, 1, accuracy: 0.02)
         XCTAssertEqual(samples.count, 16_000, accuracy: 100)
         XCTAssertGreaterThan(samples.map(abs).max() ?? 0, 0.05)
+    }
+
+    func testDecodesOnlySelectedTimeRange() async throws {
+        let url = Self.artifactRoot.appending(path: "decoder-range-tone.wav")
+        try FileManager.default.createDirectory(at: Self.artifactRoot, withIntermediateDirectories: true)
+        try Self.writeTone(to: url, sampleRate: 44_100, seconds: 2)
+
+        let decoder = AudioDecoder()
+        let selection = try await decoder.inspect(url)
+        let range = TranscriptTimeRange(start: 0.5, end: 1.25)
+        let samples = try await decoder.decode(selection, range: range) { _ in }
+
+        XCTAssertEqual(samples.count, 12_000, accuracy: 160)
+        XCTAssertLessThan(samples.count, 16_000)
+    }
+
+    func testBuildsFixedSizeWaveformFromAudioSamples() async throws {
+        let url = Self.artifactRoot.appending(path: "decoder-waveform-tone.wav")
+        try FileManager.default.createDirectory(at: Self.artifactRoot, withIntermediateDirectories: true)
+        try Self.writeTone(to: url, sampleRate: 44_100, seconds: 1)
+
+        let decoder = AudioDecoder()
+        let selection = try await decoder.inspect(url)
+        let waveform = try await decoder.waveform(selection, binCount: 64)
+
+        XCTAssertEqual(waveform.count, 64)
+        XCTAssertEqual(waveform.max() ?? 0, 1, accuracy: 0.001)
+        XCTAssertGreaterThan(waveform.filter { $0 > 0.5 }.count, 48)
     }
 
     func testRejectsFileWithAudioExtensionButInvalidContents() async throws {

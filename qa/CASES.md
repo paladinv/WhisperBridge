@@ -735,13 +735,14 @@ P0 · baseline · UC-19 · R06
 
 P0 · native · UC-20 · R12
 
-**Preconditions:** Proven native integration candidate; clean supported LM Studio
+**Preconditions:** Corrected packaged plugin/helper; clean supported LM Studio; licensed speech fixture; one local text model loaded; bundled RAG disabled for the test chat (or WhisperBridge ordered before RAG).
 
-1. Install without terminal.
-2. choose real audio through supported attachment flow.
-3. transcribe.
+1. Install the package without a terminal and enable WhisperBridge for a new chat.
+2. Attach the speech fixture, enter a short instruction, and send with automatic language detection selected. If configuration fields are hidden in this LM Studio build, use the documented `/wb language=auto` audio directive.
+3. Observe plugin status and the resulting user message; verify the instruction and transcript are present once and the processed audio attachment is consumed.
+4. Confirm the local model receives the transformed message and returns a response. Record the LM Studio version and whether RAG was disabled or ordered after WhisperBridge.
 
-**Pass condition:** Native audio path is genuinely accessible; runtime packaged; no undocumented manual setup
+**Pass condition:** A supported audio attachment reaches the packaged hook, automatic language produces non-empty transcript text in the correct chat, the instruction is preserved once, and no terminal or undocumented setup is needed. Keep FAIL until this complete composer flow is observed.
 
 **Evidence:** Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths.
 
@@ -968,11 +969,12 @@ P0 · native · UC-04 · R04
 
 P1 · native · UC-17 · R10
 
-**Preconditions:** M4 Max reference host; every selectable checkpoint cached; 30-second fixture
+**Preconditions:** M4 Max reference host; every selectable checkpoint cached; licensed 30-second fixture and adjudicated reference
 
 1. Measure cold start, warm runtime, peak RSS, installed size, and helper exit for each model serially.
+2. Run Fast, Balanced, and Beam Search three times each on the default Whisper model, alternating order on the same fixture; record WER, runtime, and peak RSS per run.
 
-**Pass condition:** Every model is faster than real time on the reference host; helper exits after each prompt; recorded memory fits the selector recommendation
+**Pass condition:** Every model is faster than real time on the reference host; helper exits after each prompt; recorded memory fits the selector recommendation; any preset speed or quality claim is supported by the three-run results and is labeled for this reference host.
 
 **Evidence:** Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths.
 
@@ -1072,6 +1074,264 @@ P1 · native · UC-20 · R12
 
 **Evidence:** Record candidate/OS/LM Studio/model versions, actual result, and workspace-relative screenshot/log/measurement paths.
 
+## QA-079 — Library entry actions and independent duplication
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Transcript Studio Library with one entry backed by managed audio
+
+1. Open the entry and exercise Rename, Favorite, Get Info, Reveal Managed Audio, Duplicate, and Close.
+2. Commit a trimmed name with Return and cancel another rename with Escape.
+3. Edit the duplicate and restart the app.
+
+**Pass condition:** Names are 1–200 characters and may repeat; the duplicate has new transcript, speaker, segment, and word IDs but shares managed audio; edits remain independent after restart
+
+**Evidence:** Record candidate/OS versions, actual result, and workspace-relative screenshot/log/database-inspection paths.
+
+## QA-080 — Close save, revert, cancel, and failure handling
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** One Library entry and one externally saved `.whisperbridge` project; injectable persistence failure
+
+1. Close an unchanged entry and cancel before confirming.
+2. Change content, speakers, reader state, and Library metadata and allow autosave.
+3. Exercise Save & Close, Revert & Close, Cancel, and injected save/revert failure for Library and project-backed sessions.
+
+**Pass condition:** Revert restores the complete session-opening snapshot despite autosave; Cancel and failures keep the entry open; external project content changes only for the explicit Save/Revert choice
+
+**Evidence:** Record candidate/OS versions, actual result, and workspace-relative screenshot/log/project-comparison paths.
+
+## QA-081 — Library multi-select and bulk export
+
+P1 · native · UC-06 · R06
+
+**Preconditions:** At least three entries, including duplicate display names; writable chosen destination
+
+1. Select non-contiguous entries and duplicate, favorite, and unfavorite them.
+2. Bulk export each supported format.
+3. Cancel one export and inject one per-entry failure.
+
+**Pass condition:** Work runs serially off the main thread with progress; existing files are not overwritten; filenames are collision-safe; cancellation and per-entry errors preserve successful exports
+
+**Evidence:** Record candidate/OS versions, actual result, and workspace-relative screenshot/log/export-tree paths.
+
+## QA-082 — Library Trash lifecycle and active-entry unload
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Multiple active entries, including the currently open entry
+
+1. Move inactive and active entries to Trash.
+2. Search Active and Trash scopes and restore one entry.
+3. Cancel Delete Permanently once, then confirm it and Empty Trash.
+
+**Pass condition:** The active entry completes close handling and unloads playback, waveform, selection, and project scope; active search excludes trash; restore preserves content; permanent actions require confirmation
+
+**Evidence:** Record candidate/OS versions, actual result, and workspace-relative screenshot/log/database-inspection paths.
+
+## QA-083 — Shared managed-audio reference cleanup
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Active and trashed Library entries referencing one managed audio asset; injectable transaction failure
+
+1. Permanently delete references one at a time.
+2. Verify the asset after each deletion.
+3. Delete the final reference.
+4. Repeat with an injected failure.
+
+**Pass condition:** Managed audio remains while any active or trashed reference exists and is removed only after the final permanent deletion; failures leave transcript, FTS, and media state consistent
+
+**Evidence:** Record candidate/OS versions, actual result, and workspace-relative log/database/media-tree paths.
+
+## QA-084 — External files remain independent of Library actions
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Imported source recording, saved `.whisperbridge` project, and exports for a Library entry
+
+1. Rename, duplicate, trash, restore, permanently delete, and empty the related Library entries.
+2. Compare every external file with its baseline.
+
+**Pass condition:** Source recording, project filename and content, and prior exports remain unchanged; no Library action writes outside the managed Library directory
+
+**Evidence:** Record candidate/OS versions, actual result, hashes, and workspace-relative screenshot/log paths.
+
+## QA-085 — Multitrack monitoring and long-session playback
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Packaged signed build, headphones, and a two-hour project with at least 16 populated tracks
+
+1. Play, seek, loop, mute, solo, and adjust effects for at least 60 minutes.
+2. Monitor for underruns, drift, clipping, feedback, and memory growth.
+
+**Pass condition:** Playback remains synchronized and responsive without audible underruns, feedback, runaway memory, or stale meters
+
+**Evidence:** Record build/OS/audio-device versions, actual result, screenshots, activity trace, and project-local logs.
+
+## QA-086 — Speech processing perceived quality
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Licensed dry, noisy, sibilant, and clipped speech fixtures plus calibrated headphones
+
+1. A/B bypass the gate, de-esser, EQ, compressor, and limiter.
+2. Compare preview with exported WAV.
+
+**Pass condition:** Controls produce useful artifact-free speech processing and preview matches the rendered export within documented meter tolerance
+
+**Evidence:** Record fixture licenses, settings, listener notes, exported files, and meter captures.
+
+## QA-087 — VoiceOver multitrack editing
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Packaged signed build, VoiceOver enabled, and a project containing tracks, clips, markers, and stale transcript ranges
+
+1. Navigate every track and clip.
+2. Perform split, trim, move, mute, solo, effects, undo, export, and stale-range review without a pointer.
+
+**Pass condition:** Every control has a stable role, name, value, state, and keyboard path; timeline position and stale state are announced
+
+**Evidence:** Record build/OS versions, VoiceOver transcript, screenshots, and issues.
+
+## QA-088 — Microphone recording into an armed track
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Microphone permission, headphones, and a project with one armed track
+
+1. Record at the playhead.
+2. Stop, play, edit, undo, save, close, and reopen the project.
+
+**Pass condition:** One non-destructive clip appears at the playhead on the armed track and survives project round-trip without feedback or source loss
+
+**Evidence:** Record hardware/build/OS versions, permission state, waveform screenshot, project hash, and audio result.
+
+## QA-089 — Professional audio export interoperability
+
+P0 · native · UC-06 · R06
+
+**Preconditions:** Project with fades, speed/pitch, processing, mono/stereo sources, and an independent audio editor
+
+1. Export every WAV/AIFF bit depth, M4A bitrate, channel count, and sample rate.
+2. Open and measure every result independently.
+
+**Pass condition:** Every file opens with the requested format, duration, channels, rate, loudness, and no clipped or missing tail frames; existing files are not overwritten
+
+**Evidence:** Record hashes, independent probe output, listening notes, and project-local render logs.
+
+## QA-090 — Version-one to multitrack project migration
+
+P0 · native · UC-01 · R11
+
+**Preconditions:** Archived version-one projects including large embedded media and edited transcripts
+
+1. Open without saving and compare the original hash.
+2. Edit and save, then reopen as version two and inspect media, timeline, anchors, and workspace state.
+
+**Pass condition:** Opening is read-only; first save is atomic; failures preserve the original; successful migration creates one track and one clip without content loss
+
+**Evidence:** Record before/after hashes, database inspection, screenshots, and injected-failure logs.
+
+## QA-091 — Packaged multitrack resource use
+
+P1 · native · UC-01 · R11
+
+**Preconditions:** Packaged signed build and 32-track/1,000-clip project with 2 GiB of embedded source media
+
+1. Measure idle launch, scroll and zoom the timeline, play for 15 minutes, render mix and stems, and close the project.
+
+**Pass condition:** No media is eagerly decoded, UI stays responsive, caches remain bounded, cancellation cleans partial output, and memory returns after close
+
+**Evidence:** Record wall times, peak RSS, cache sizes, Instruments traces, and project-local logs.
+
+## QA-092 — Prompt recipe fidelity and transcript preservation
+
+P1 · native · UC-20 · R12
+
+**Preconditions:** Installed plugin, supported local language model, and a licensed reference recording containing names, amounts, dates, negations, and assigned actions
+
+1. Send the same audio with `recipe=summary`, `recipe=action-items`, and `recipe=draft-email`.
+2. Inspect each transformed user message in chat history.
+3. Compare model outputs with the reference; check factual claims, owners, dates, amounts, and commitments.
+
+**Pass condition:** The user instruction and original transcript appear once and remain unchanged; the selected recipe instruction is explicit in the sent message; generated summaries preserve critical facts, action-item owners/dates are included only when stated, and email drafts add no commitments or unsupported details. A pre-send preview is not claimed because the host hook runs after Send.
+
+**Evidence:** Record fixture license/hash, model and LM Studio versions, sanitized transformed-message screenshot, raw reference comparison, and a list of critical-word errors.
+
+## QA-093 — Ordered batch queue cancellation and recovery
+
+P1 · native · UC-18 · R07
+
+**Preconditions:** Installed Transcript Studio, verified speech model, three valid recordings, and one replaceable corrupt-audio fixture
+
+1. Drop the valid recordings together, reorder queued jobs, and add another recording while the queue is active.
+2. Cancel one active job and confirm the next job starts; retry the cancelled job.
+3. Let the corrupt fixture fail, replace its source file with valid audio at the same path, and retry it.
+4. Remove finished queue rows and inspect Library entries and managed audio.
+
+**Pass condition:** Jobs execute serially in their displayed pending order; newly queued work is picked up; cancel and retry affect only the selected job; each completed source creates one distinct transcript with the correct filename and audio; removing a finished queue row leaves its Library record intact. Whisper cancellation stops inference; MLX cancellation discards its result after the current synchronous generation call returns.
+
+**Evidence:** Record source and output hashes, queue screenshots, job state transitions, transcript IDs, and workspace-relative logs.
+
+## QA-094 — Batch queue restart and missing-source recovery
+
+P1 · native · UC-18 · R07
+
+**Preconditions:** Installed Transcript Studio, verified speech model, two valid recordings, and a workspace-local Library
+
+1. Queue both recordings and close the app while one job is active or pending.
+2. Relaunch and inspect the restored queue, then move one source file so its saved bookmark no longer resolves.
+3. Relink the missing source, resume pending work, and inspect Library entries after completion.
+
+**Pass condition:** Unfinished jobs return as interrupted; completed transcripts are not repeated; a missing recording offers source relinking; resuming produces one transcript per job and preserves queue order
+
+**Evidence:** Record app/build/OS, job IDs and states before/after restart, source/transcript IDs, queue and Library screenshots, and workspace-relative logs.
+
+## QA-095 — Transcript Trash retention and privacy boundary
+
+P1 · native · UC-18 · R08
+
+**Preconditions:** Library seeded with an expired trashed entry, a recent trashed entry, and an active entry; LM Studio chat with a saved transcript message
+
+1. Choose 30-day retention and accept the confirmation; relaunch Transcript Studio.
+2. Inspect the active Library, Trash, managed audio folder, and existing LM Studio chat history.
+3. Choose 90 days, then return to Keep until I empty Trash and inspect the selected policy.
+
+**Pass condition:** Only expired entries already in Trash and unshared managed audio are permanently removed; recent Trash and active entries remain; LM Studio chat history is unchanged; the user can select all three retention policies
+
+**Evidence:** Record seeded timestamps, audio hashes and reference counts, before/after Library IDs, policy selections, LM Studio/build versions, screenshots, and workspace-relative logs.
+
+## QA-096 — First-run guidance and accessible setup
+
+P1 · native · UC-01 · R09
+
+**Preconditions:** Fresh app storage, no installed speech model, VoiceOver enabled, keyboard-only input, and enlarged system text
+
+1. Launch and follow the three-step welcome guide using keyboard navigation.
+2. Open speech model selection, inspect the recommended starting model, then return to the welcome screen.
+3. Navigate import, queue status, Privacy & Storage, and transcript retention controls with VoiceOver.
+
+**Pass condition:** The next setup action is clear; controls expose stable names, roles, states and keyboard focus; queue progress/status and storage/privacy boundaries are announced without relying on color
+
+**Evidence:** Record build/OS, VoiceOver transcript, focus order, enlarged-text screenshots, model selection, and workspace-relative notes.
+
+## QA-097 — Hosted native macOS build gate
+
+P1 · native · UC-01 · R11
+
+**Preconditions:** Pull request or manual CI run on the supported macOS runner with a clean checkout
+
+1. Run scripts/ci-plugin.sh and scripts/ci-native.sh through the GitHub Actions workflow.
+2. Inspect retained build logs, result bundles, helper architecture, and protocol preflight output.
+
+**Pass condition:** Plugin build/tests and native app/helper/unit tests pass; the helper contains arm64 and returns the expected protocol-v3 malformed-request response; all build caches, logs, and result bundles are retained under the repository artifact directory
+
+**Evidence:** Record workflow URL/commit, runner and Xcode versions, test summaries, helper architecture, protocol output, and workspace-relative artifact paths.
+
 ## Transcript Studio cases (unexecuted release QA)
 
 These cases describe required hands-on checks. They are not marked passed by unit tests.
@@ -1089,3 +1349,16 @@ These cases describe required hands-on checks. They are not marked passed by uni
 - **TS-11 LM Studio opt-in:** Confirm `library=off` leaves SQLite untouched and `library=on` saves only after transcription and prompt validation succeed.
 - **TS-12 LM Studio tools:** Search and fetch an excerpt through tool calling. Verify bounded text/metadata and absence of audio bytes and private paths.
 - **TS-13 Regression/performance:** Verify the 10,000-call text-only gate, Whisper Base within 10% of baseline, serial diarization measurements, helper exit, and final memory release.
+- **TS-14 Library entry actions:** Open a Library entry, rename it inline, favorite it, inspect Get Info, reveal its managed audio, duplicate it, and close it. Confirm Return commits a valid trimmed 1–200 character name, Escape cancels, duplicate names are allowed, and the duplicate has independent transcript/speaker/segment/word identifiers while sharing the managed audio asset.
+- **TS-15 Close and revert:** Close an unchanged entry and cancel once before confirming. Edit transcript text, speakers, reader state, and Library metadata, allow autosave to run, then exercise Save & Close, Revert & Close, Cancel, and an injected save/revert failure. Confirm Revert restores the complete session-opening snapshot, Cancel and failures keep the entry open, and an opened `.whisperbridge` file changes only for the explicitly chosen Save/Revert action.
+- **TS-16 Multi-select and bulk export:** Select non-contiguous entries, then duplicate, favorite/unfavorite, and export them in each supported format. Confirm serial off-main-thread progress, cancellation, collision-safe filenames, no overwrite, and a per-entry error summary without discarding successful exports.
+- **TS-17 Trash lifecycle:** Move inactive and active entries to Trash, search Active and Trash scopes, restore entries, permanently delete one entry, and Empty Trash after canceling once. Confirm the active entry completes its close flow and unloads playback/waveform/selection/project scope; active search excludes trash; restore preserves content; destructive actions require confirmation.
+- **TS-18 Shared managed-audio cleanup:** Create active and trashed entries that reference one managed audio asset. Permanently delete references one at a time and verify the audio remains through every non-final deletion, including while a reference is in Trash, then is removed with the final permanent deletion. Inject a transaction failure and confirm records, FTS rows, and media remain consistent.
+- **TS-19 External-file independence:** Import a source recording, save a `.whisperbridge` project, and create exports. Rename, duplicate, trash, restore, permanently delete, and empty the corresponding Library entries. Confirm the source recording, project filename/content, and exports remain untouched, and no Library action escapes the managed Library directory.
+- **TS-20 Multitrack monitoring:** With headphones, run a two-hour 16-track session for at least 60 minutes while seeking, looping, muting, soloing, and changing effects. Confirm synchronization, stable memory, useful meters, and no underruns or feedback.
+- **TS-21 Speech processing quality:** A/B gate, de-esser, EQ, compressor, and limiter on licensed dry, noisy, sibilant, and clipped speech. Confirm artifact-free improvement and preview/export parity.
+- **TS-22 VoiceOver timeline:** Navigate tracks, clips, markers, effects, stale transcript ranges, undo, and export entirely with VoiceOver and the keyboard. Confirm stable roles, names, values, states, and time announcements.
+- **TS-23 Armed-track recording:** Record microphone audio at the playhead into an armed track, edit and undo it, then save/reopen. Confirm one durable non-destructive clip and no feedback.
+- **TS-24 Audio interoperability:** Export the WAV, AIFF, and M4A matrix across supported rates, depths, channels, and AAC bitrates. Independently verify duration, encoding, loudness, tail frames, and no-overwrite behavior.
+- **TS-25 Project migration:** Open archived v1 projects without saving, verify unchanged hashes, then save and reopen v2. Inject a migration failure and confirm atomicity, one-track/one-clip conversion, media integrity, transcript anchors, and workspace state.
+- **TS-26 Packaged resource use:** Exercise a 32-track/1,000-clip, 2 GiB project through launch, scrolling, playback, mix/stem render, cancellation, and close. Record wall time, peak RSS, cache size, and post-close memory release.

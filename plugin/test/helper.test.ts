@@ -10,6 +10,7 @@ const model = modelByID(DEFAULT_MODEL_ID)!;
 test("exchanges versioned JSON and reports helper progress", async () => {
   const fixture = path.join(__dirname, "fixtures", "fake-helper.mjs");
   const progress: string[] = [];
+  const diagnostics: unknown[] = [];
   const result = await runHelper(
     "/audio.wav",
     model,
@@ -17,10 +18,16 @@ test("exchanges versioned JSON and reports helper progress", async () => {
     "auto",
     new AbortController().signal,
     update => progress.push(update.stage),
-    fixture
+    fixture,
+    {},
+    event => diagnostics.push(event)
   );
   assert.deepEqual(result, { text: "Fixture transcript", detectedLanguage: "English" });
   assert.deepEqual(progress, ["transcribing"]);
+  assert.deepEqual(diagnostics, [
+    { stageCode: "transcription", outcome: undefined, durationMs: undefined, errorCode: undefined },
+    { stageCode: undefined, outcome: "succeeded", durationMs: 123, errorCode: undefined }
+  ]);
 });
 
 test("cancellation terminates a running helper promptly", async () => {

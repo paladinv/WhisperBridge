@@ -5,12 +5,14 @@ export type EngineID =
   | "moss"
   | "cohere"
   | "granite"
+  | "nemotron"
   | "canaryQwen";
 
 export type OutputStyle = "plain" | "speakerTimestamped";
 
 export interface ModelFileDescriptor {
   readonly path: string;
+  readonly sourcePath?: string;
   readonly sizeBytes: number;
   readonly sha256: string;
 }
@@ -32,6 +34,8 @@ export interface ModelDescriptor {
   readonly unavailableReason?: string;
   readonly files: readonly ModelFileDescriptor[];
   readonly entryFile?: string;
+  readonly minimumMemoryBytes?: number;
+  readonly maximumDurationSeconds?: number;
 }
 
 const MiB = 1_048_576;
@@ -57,6 +61,11 @@ const parakeetLanguages = [
 
 const cohereLanguages = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"] as const;
 const graniteLanguages = ["en", "fr", "de", "es", "pt", "ja"] as const;
+const nemotronLanguages = [
+  "ar", "bn", "bg", "zh", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el",
+  "he", "hi", "hu", "id", "it", "ja", "ko", "lv", "lt", "mt", "mr", "pl", "pt", "ro",
+  "ru", "sk", "sl", "es", "sv", "tl", "ta", "te", "th", "tr", "uk", "vi"
+] as const;
 // The upstream model reports 50+ languages but publishes named evaluation coverage for these 14.
 // Explicit selection stays conservative; automatic detection remains available for other speech.
 const mossVerifiedLanguages = ["en", "fr", "de", "it", "pt", "es", "ja", "ko", "ru", "th", "vi", "tl", "ur", "tr"] as const;
@@ -65,6 +74,29 @@ const whisperRepository = "ggerganov/whisper.cpp";
 const whisperRevision = "5359861c739e955e79d9a303bcbc70fb988958b1";
 
 export const MODEL_CATALOG = [
+  {
+    id: "nemotron-3.5-transcribe-iq4-nl",
+    displayName: "Nemotron 3.5 Transcribe IQ4_NL · 21.35 GB · 32 GB Mac · OpenMDW-1.1",
+    engine: "nemotron",
+    repository: "AtomicChat/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF",
+    revision: "dbd06c5cad7a2f33c8e06be2fb3ef814dbd9aa59",
+    license: "OpenMDW-1.1",
+    attribution: "NVIDIA Nemotron 3.5 Transcribe; GGUF conversion by Atomic Chat",
+    languages: nemotronLanguages,
+    automaticLanguageDetection: true,
+    outputStyle: "speakerTimestamped",
+    estimatedPeakMemoryBytes: 28_000_000_000,
+    minimumMemoryBytes: 32 * 1024 * MiB,
+    maximumDurationSeconds: 3600,
+    minimumMacOS: "14.0",
+    available: false,
+    unavailableReason: "Nemotron is awaiting a verified native app and LM Studio attachment build on a qualifying Mac.",
+    entryFile: "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-AD-IQ4_NL.gguf",
+    files: [
+      hfFile("AtomicChat/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF", "dbd06c5cad7a2f33c8e06be2fb3ef814dbd9aa59", "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-AD-IQ4_NL.gguf", 19_678_656_672, "0c47d4ab6c783e7606ec03714b354fab0b2052027a7ea1991e7e2d3009c345ad"),
+      hfFile("AtomicChat/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF", "dbd06c5cad7a2f33c8e06be2fb3ef814dbd9aa59", "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-Encoder-F16.gguf", 1_670_410_080, "4221029c8a565c4a80c507ffa760c716e595acf663f9f4273ce69910050e7ba2")
+    ]
+  },
   {
     id: "whisper-base-multilingual",
     displayName: "Everyday — Whisper Base Multilingual · 148 MB · about 388 MB memory · MIT",
@@ -101,7 +133,7 @@ export const MODEL_CATALOG = [
   },
   {
     id: "whisper-small-multilingual",
-    displayName: "Better Whisper accuracy — Whisper Small Multilingual · 488 MB · about 852 MB memory · MIT",
+    displayName: "Whisper Small Multilingual · 488 MB · about 852 MB memory · MIT",
     engine: "whisperCpp",
     repository: whisperRepository,
     revision: whisperRevision,
@@ -163,7 +195,7 @@ export const MODEL_CATALOG = [
   },
   {
     id: "whisper-large-v3-turbo-q5",
-    displayName: "Best Whisper accuracy — Large v3 Turbo Q5 · 574 MB · about 1.6 GB memory · MIT",
+    displayName: "Whisper Large v3 Turbo Q5 · 574 MB · about 1.6 GB memory · MIT",
     engine: "whisperCpp",
     repository: whisperRepository,
     revision: whisperRevision,
@@ -420,7 +452,7 @@ export const MODEL_CATALOG = [
   },
   {
     id: "cohere-transcribe-2b-mlx-4bit",
-    displayName: "High-accuracy multilingual — Cohere Transcribe 2B · 1.51 GB · about 2 GB memory · Apache 2.0",
+    displayName: "Cohere Transcribe 2B · 1.51 GB · about 2 GB memory · Apache 2.0",
     engine: "cohere",
     repository: "beshkenadze/cohere-transcribe-03-2026-mlx-4bit",
     revision: "104bc4391b5b1a12b040859793d7148525e1a08c",
@@ -510,7 +542,7 @@ export function modelDownloadBytes(model: ModelDescriptor): number {
 }
 
 export function modelFileURL(model: ModelDescriptor, file: ModelFileDescriptor): string {
-  const encodedPath = file.path.split("/").map(encodeURIComponent).join("/");
+  const encodedPath = (file.sourcePath ?? file.path).split("/").map(encodeURIComponent).join("/");
   return `https://huggingface.co/${model.repository}/resolve/${model.revision}/${encodedPath}`;
 }
 

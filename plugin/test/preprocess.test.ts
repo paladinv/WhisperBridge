@@ -4,7 +4,7 @@ import type { ChatMessage, FileHandle, PromptPreprocessorController } from "@lms
 import { performance } from "node:perf_hooks";
 import { TRANSCRIPT_MARKER } from "../src/constants";
 import { createPreprocessor, type PreprocessDependencies } from "../src/preprocess";
-import { INHERIT_SETTING } from "../src/settings";
+import { INHERIT_SETTING, parseDirective } from "../src/settings";
 
 interface MockFile {
   identifier: string;
@@ -25,7 +25,7 @@ function file(name: string, identifier = name): MockFile {
 function harness(
   text: string,
   files: MockFile[],
-  settings: { model?: string; language?: string; filename?: string } = {},
+  settings: { model?: string; language?: string; filename?: string; diarization?: string } = {},
   historyTexts: string[] = []
 ) {
   let replacement: string | undefined;
@@ -53,6 +53,7 @@ function harness(
         get: (key: string) => {
           if (key === "language") return settings.language ?? INHERIT_SETTING;
           if (key === "model") return settings.model ?? INHERIT_SETTING;
+          if (key === "diarization") return settings.diarization ?? INHERIT_SETTING;
           return settings.filename ?? INHERIT_SETTING;
         }
       };
@@ -83,6 +84,10 @@ function harness(
 function dependencies(overrides: Partial<PreprocessDependencies> = {}): PreprocessDependencies {
   return {
     ensureModel: async () => "/models/whisper-base/revision",
+    ensureDiarizationModel: async () => "/models/fluid-audio-diarization/revision",
+    isDiarizationModelInstalled: async () => true,
+    hasDiarizationConsent: async () => true,
+    recordDiarizationConsent: async () => {},
     runHelper: async () => ({ text: "Recognized speech", detectedLanguage: "English" }),
     validateContext: async () => {},
     loadGlobalSettings: async () => ({ version: 1 }),
@@ -123,13 +128,42 @@ test("a text-only WhisperBridge command is also untouched", async () => {
 
 test("text-only bypass adds negligible local processing", async () => {
   const context = harness("ordinary prompt", []);
-  const preprocess = createPreprocessor(dependencies());
+  let diagnosticCalls = 0;
+  const preprocess = createPreprocessor(dependencies({
+    diagnostics: {
+      record: () => { diagnosticCalls += 1; },
+      export: async () => { diagnosticCalls += 1; return "/private/export.json"; },
+      flush: async () => { diagnosticCalls += 1; }
+    }
+  }));
   const start = performance.now();
   for (let index = 0; index < 10_000; index += 1) {
     await preprocess(context.controller, context.message);
   }
   const duration = performance.now() - start;
   assert.ok(duration < 15, `10,000 bypass calls took ${duration.toFixed(1)} ms`);
+  assert.equal(diagnosticCalls, 0);
+});
+
+test("the exact diagnostics command exports locally without reading settings or history", async () => {
+  const context = harness("/wb diagnostics export", []);
+  let exports = 0;
+  let records = 0;
+  const preprocess = createPreprocessor(dependencies({
+    diagnostics: {
+      record: () => { records += 1; },
+      export: async () => { exports += 1; return "/private/export.json"; },
+      flush: async () => {}
+    }
+  }));
+  await preprocess(context.controller, context.message);
+  assert.equal(exports, 1);
+  assert.equal(records, 0);
+  assert.equal(context.configReads(), 0);
+  assert.equal(context.historyReads(), 0);
+  assert.equal(context.replacement(), "WhisperBridge diagnostics were exported locally.");
+  assert.doesNotMatch(context.replacement() ?? "", /private|\.json|\//i);
+  assert.deepEqual(context.states.at(-1), { status: "done", text: "Local diagnostics exported" });
 });
 
 test("an already transformed message is idempotent", async () => {
@@ -154,6 +188,105 @@ test("successful transcription replaces text and consumes only the audio file", 
   assert.match(context.replacement() ?? "", /Summarize this/);
   assert.match(context.replacement() ?? "", /Recognized speech/);
   assert.ok(context.states.length > 0);
+});
+
+test("speaker detection is enabled by default when its verified model is installed", async () => {
+  const context = harness("Transcribe this", [file("meeting.wav")]);
+  let checked = 0;
+  let ensured = 0;
+  let helperOptions: Parameters<PreprocessDependencies["runHelper"]>[7] | undefined;
+  const preprocess = createPreprocessor(dependencies({
+    isDiarizationModelInstalled: async () => { checked += 1; return true; },
+    ensureDiarizationModel: async () => { ensured += 1; return "/models/diarization/revision"; },
+    runHelper: async (...args) => {
+      helperOptions = args[7];
+      return { text: "Recognized speech", detectedLanguage: "English" };
+    }
+  }));
+  await preprocess(context.controller, context.message);
+  assert.equal(checked, 1);
+  assert.equal(ensured, 1);
+  assert.equal(helperOptions?.diarization, true);
+  assert.equal(helperOptions?.diarizationModelDirectory, "/models/diarization/revision");
+});
+
+test("unconfirmed first speaker-model use preserves the message and attachment", async () => {
+  const context = harness("Keep this instruction", [file("meeting.wav")]);
+  let speechModelCalls = 0;
+  let speakerDownloadCalls = 0;
+  let helperCalls = 0;
+  const preprocess = createPreprocessor(dependencies({
+    isDiarizationModelInstalled: async () => false,
+    hasDiarizationConsent: async () => false,
+    ensureDiarizationModel: async () => { speakerDownloadCalls += 1; return "/models/diarization/revision"; },
+    ensureModel: async () => { speechModelCalls += 1; return "/models/speech/revision"; },
+    runHelper: async () => { helperCalls += 1; return { text: "unexpected" }; }
+  }));
+  await assert.rejects(
+    preprocess(context.controller, context.message),
+    /diarize=on.*diarize=off/
+  );
+  assert.equal(speakerDownloadCalls, 0);
+  assert.equal(speechModelCalls, 0);
+  assert.equal(helperCalls, 0);
+  assert.deepEqual(context.consumed(), []);
+  assert.equal(context.replacement(), undefined);
+});
+
+test("explicit diarize on downloads once, records consent, and passes the model path", async () => {
+  const context = harness("/wb diarize=on\nTranscribe", [file("meeting.wav")]);
+  let recorded = 0;
+  let ensured = 0;
+  let helperOptions: Parameters<PreprocessDependencies["runHelper"]>[7] | undefined;
+  const preprocess = createPreprocessor(dependencies({
+    isDiarizationModelInstalled: async () => false,
+    hasDiarizationConsent: async () => false,
+    ensureDiarizationModel: async () => { ensured += 1; return "/models/diarization/revision"; },
+    recordDiarizationConsent: async () => { recorded += 1; },
+    runHelper: async (...args) => {
+      helperOptions = args[7];
+      return { text: "Recognized speech", detectedLanguage: "English" };
+    }
+  }));
+  await preprocess(context.controller, context.message);
+  assert.equal(ensured, 1);
+  assert.equal(recorded, 1);
+  assert.equal(helperOptions?.diarization, true);
+  assert.equal(helperOptions?.diarizationModelDirectory, "/models/diarization/revision");
+});
+
+test("explicit diarize off performs no speaker-model work", async () => {
+  const context = harness("/wb diarize=off\nTranscribe", [file("meeting.wav")]);
+  let checks = 0;
+  let downloads = 0;
+  let helperOptions: Parameters<PreprocessDependencies["runHelper"]>[7] | undefined;
+  const preprocess = createPreprocessor(dependencies({
+    isDiarizationModelInstalled: async () => { checks += 1; return false; },
+    ensureDiarizationModel: async () => { downloads += 1; return "/unexpected"; },
+    runHelper: async (...args) => {
+      helperOptions = args[7];
+      return { text: "Recognized speech", detectedLanguage: "English" };
+    }
+  }));
+  await preprocess(context.controller, context.message);
+  assert.equal(checks, 0);
+  assert.equal(downloads, 0);
+  assert.equal(helperOptions?.diarization, false);
+  assert.equal(helperOptions?.diarizationModelDirectory, undefined);
+});
+
+test("diagnostic write failures never affect transcription", async () => {
+  const context = harness("Transcribe this", [file("meeting.wav")]);
+  const preprocess = createPreprocessor(dependencies({
+    diagnostics: {
+      record: () => { throw new Error("diagnostic disk failure /private/path"); },
+      export: async () => { throw new Error("unused"); },
+      flush: async () => {}
+    }
+  }));
+  await preprocess(context.controller, context.message);
+  assert.deepEqual(context.consumed(), ["meeting.wav"]);
+  assert.match(context.replacement() ?? "", /Recognized speech/);
 });
 
 test("runtime failure leaves the original message and attachments untouched", async () => {
@@ -217,6 +350,10 @@ test("selection duration is validated before model and transcription work", asyn
   assert.equal(modelCalls, 0);
   assert.equal(helperCalls, 0);
   assert.deepEqual(context.consumed(), []);
+});
+
+test("Nemotron stays gated until the native distribution is verified", () => {
+  assert.throws(() => parseDirective("/wb model=nemotron\nTranscribe"), /awaiting a verified native app/);
 });
 
 test("a chat directive selects the model and is removed from the outgoing instruction", async () => {

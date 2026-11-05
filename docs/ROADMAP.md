@@ -1,16 +1,18 @@
 # Suggestions and delivery order
 
-| Order | Improvement | User benefit | Tradeoff / proof needed |
-| --- | --- | --- | --- |
-| 1 | Prove the LM Studio plugin file and runtime contracts | Enables in-app transcription without relying on undocumented behavior | Pass Gates A and B in the [plugin plan](LM_STUDIO_PLUGIN_PLAN.md). |
-| 2 | Ship the prompt-preprocessor vertical slice with one recommended model | Removes the separate-app and clipboard workflow | Validate exact prompt transformation, chat isolation, progress, cancellation, and clean installation. |
-| 3 | Offer “Faster” and “More accurate” after benchmarking | Adapts to slower computers without exposing model jargon | Show measured download/storage needs and benchmark both presets. |
-| 4 | Add a supported review-before-send experience if LM Studio exposes a composer hook | Lets users correct names and numbers before inference | Do not claim this with the current after-Send preprocessor API. |
-| 5 | Optional prompt recipes: summarize, action items, draft email | Saves repetitive typing | Preserve raw transcript; preview exactly what will be sent; measure factual fidelity. |
-| 6 | Small ordered batch queue | Helps users with several recordings | Cancel/retry individual jobs; keep filenames and transcript ownership distinct. |
-| 7 | Explicitly enabled local transcript history | Helps recover prior work | Retention and delete controls; explain that exports and chat history are separate. |
-| 8 | Windows/Intel builds, then Linux if demand supports it | Wider reach | Platform decoder, installer, acceleration and accessibility QA per OS. |
+| Order | Improvement | User benefit | Tradeoff / proof needed | Current status |
+| --- | --- | --- | --- | --- |
+| 1 | Prove the LM Studio plugin file and runtime contracts | Enables in-app transcription without relying on undocumented behavior | Pass Gates A and B in the [plugin plan](LM_STUDIO_PLUGIN_PLAN.md). | Local plugin tests pass; native CI now checks an arm64 protocol-v3 helper. Full composer case QA-054 remains FAIL pending a packaged retry. |
+| 2 | Ship the prompt-preprocessor vertical slice with one recommended model | Removes the separate-app and clipboard workflow | Validate exact prompt transformation, chat isolation, progress, cancellation, and clean installation. | Implemented in source with a three-step companion onboarding guide; clean no-terminal installation and composer verification remain open. |
+| 3 | Offer “Faster” and “More accurate” after benchmarking | Adapts to slower computers without exposing model jargon | Show measured download/storage needs and benchmark both presets. | Corpus benchmark tooling records accuracy, runtime, and memory; no release recommendation until licensed, adjudicated coverage targets are met. |
+| 4 | Add a supported review-before-send experience if LM Studio exposes a composer hook | Lets users correct names and numbers before inference | Do not claim this with the current after-Send preprocessor API. | Deferred; the current hook transforms the message after Send. Transcript Studio remains the review-and-copy path. |
+| 5 | Optional prompt recipes: summarize, action items, draft email | Saves repetitive typing | Preserve raw transcript; preview exactly what will be sent; measure factual fidelity. | Summary, action-items, and draft-email recipes are implemented and preserve the original transcript; factual-fidelity case QA-092 remains NOT_RUN. |
+| 6 | Small ordered batch queue | Helps users with several recordings | Cancel/retry individual jobs; keep filenames and transcript ownership distinct. | Queue ordering, per-job cancel/retry, bookmark recovery, source relinking, and idempotent restart completion are implemented; QA-093/094 and native build verification remain open. |
+| 7 | Explicitly enabled local transcript history | Helps recover prior work | Retention and delete controls; explain that exports and chat history are separate. | Privacy & Storage now explains local Library versus LM Studio history and offers confirmed 30/90-day Trash cleanup; deletion and restart behavior still need manual QA. |
+| 8 | Windows/Intel builds, then Linux if demand supports it | Wider reach | Platform decoder, installer, acceleration and accessibility QA per OS. | Deferred until the Apple silicon release gates pass. |
+| 9 | Accessible first-run and queue controls | Helps users complete work without visual-only cues | Verify VoiceOver labels, keyboard flow, focus, and status announcements across the studio. | Welcome guidance, queue status/progress labels, and a privacy-controls UI test are added; the full accessibility audit remains open. |
+| 10 | Repeatable native build gate | Catches compile and helper-protocol regressions before release. | Build the app and helper, run unit tests, and retain result bundles for review. | macOS CI workflow and workspace-local scripts are added; the first hosted run remains pending. |
 
-Do not start with RAG, embeddings, live voice conversation, cloud transcription, automatic clipboard reading or speaker attribution. They expand setup and correctness obligations without improving the core saved-audio workflow.
+Do not start with RAG, embeddings, live voice conversation, cloud transcription, automatic clipboard reading, or voice-identity recognition. Anonymous local speaker clustering is part of the saved-audio workflow; recognizing a person across unrelated recordings remains out of scope.
 
 Milestone A: plugin attachment and runtime feasibility spikes. Milestone B: in-app prompt-preprocessor vertical slice. Milestone C: casual installation, real audio corpus, failure recovery, accessibility, performance, and novice studies. Milestone D: release candidate with supported Hub packaging and independent QA. The current companion remains a fallback until the plugin passes its evidence gates; never imply native integration is already implemented.

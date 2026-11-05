@@ -1,0 +1,36 @@
+name: Native macOS build
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-build-and-tests:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build and test LM Studio plugin
+        run: ./scripts/ci-plugin.sh
+
+      - name: Build app and helper, then run unit tests
+        run: ./scripts/ci-native.sh
+
+      - name: Retain native build logs and result bundles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-results
+          path: .build-artifacts/ci*/
+          if-no-files-found: ignore
+          retention-days: 14

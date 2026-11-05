@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "license": "CC0-1.0",
+  "source": {
+    "repository": "bookbot/common_voice_16_1_es_sample",
+    "revision": "76ba600350bf39d4b4d13e4d528789bf8b9a3b09",
+    "file": "data/test-00000-of-00001.parquet",
+    "sizeBytes": 46242833,
+    "sha256": "fe2f15f5b1658dc65d0e56bf0498121c6c4707ae65b69ec8fa2591b5791eca60"
+  },
+  "clips": [
+    {
+      "speaker": "A",
+      "row": 82,
+      "path": "common_voice_es_32231157.mp3",
+      "genderMetadata": "female_feminine",
+      "sha256": "8038c1dd19b333c40085d87fe71fadd4f4888dbae7bb2dadf9a41a74985cc4c6"
+    },
+    {
+      "speaker": "B",
+      "row": 352,
+      "path": "common_voice_es_19602360.mp3",
+      "genderMetadata": "male_masculine",
+      "sha256": "7ffd61038619a2713e6677de4b6d4987012520f005a996171763a31eee423a0d"
+    }
+  ],
+  "assembly": {
+    "sampleRate": 16000,
+    "channels": 1,
+    "sampleWidthBytes": 2,
+    "silenceSeconds": 0.35,
+    "alternatingRepetitions": 4,
+    "output": ".build-artifacts/fixtures/common-voice-two-speaker.wav"
+  },
+  "notes": "The generated WAV alternates two anonymous Common Voice contributors. It is for diarization performance testing only and must not be used for speaker identity recognition. Source audio and the generated WAV remain untracked under .build-artifacts."
+}

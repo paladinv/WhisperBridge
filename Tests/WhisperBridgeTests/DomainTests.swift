@@ -40,36 +40,81 @@ final class DomainTests: XCTestCase {
         XCTAssertTrue(flag.isCancelled)
     }
 
-    func testRecommendedModelManifestIsPinned() {
-        let manifest = ModelManifest.recommended
-        XCTAssertEqual(manifest.byteCount, 147_951_465)
-        XCTAssertEqual(manifest.sha256.count, 64)
-        XCTAssertEqual(manifest.downloadURL.scheme, "https")
+    func testBatchQueueArchiveRestoresInterruptedJobsAndDropsCompletedRows() throws {
+        let root = Self.artifactRoot.appending(path: "batch-queue-archive-test", directoryHint: .isDirectory)
+        try? FileManager.default.removeItem(at: root)
+        let file = root.appending(path: "batch-queue-v1.json")
+        let interruptedID = UUID()
+        let jobs = [
+            BatchTranscriptionJob(id: interruptedID, sourceURL: URL(fileURLWithPath: "/recordings/interview.wav"), sourceBookmark: Data([1, 2, 3]), state: .transcribing, progress: 0.6),
+            BatchTranscriptionJob(sourceURL: URL(fileURLWithPath: "/recordings/finished.wav"), sourceBookmark: Data([4]), state: .completed)
+        ]
+
+        try BatchQueueArchive.save(jobs, to: file)
+        let restored = try BatchQueueArchive.load(from: file)
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertEqual(restored[0].id, interruptedID)
+        XCTAssertEqual(restored[0].state, .interrupted)
+        XCTAssertEqual(restored[0].progress, 0)
+        XCTAssertEqual(restored[0].sourceBookmark, Data([1, 2, 3]))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber, NSNumber(value: 0o600))
+
+        try BatchQueueArchive.save([], to: file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
-    func testModelStoreInstallsOnlyMatchingData() async throws {
-        let directory = Self.artifactRoot.appending(path: "model-store", directoryHint: .isDirectory)
-        try? FileManager.default.removeItem(at: directory)
-        let data = Data("verified-model".utf8)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let manifest = ModelManifest(
-            filename: "test.bin",
-            displayName: "Test",
-            byteCount: Int64(data.count),
-            sha256: digest,
-            downloadURL: URL(string: "https://example.invalid/test.bin")!
-        )
-        let store = ModelStore(directory: directory, manifest: manifest)
+    @MainActor
+    func testUndoHistoryCoalescesAndPreservesRedo() async throws {
+        let history = StudioUndoHistory(maximumEntries: 10, maximumCost: 1_024)
+        var value = "original"
+        history.register(.init(
+            name: "Edit Transcript", cost: 20, coalescingKey: "field",
+            undo: { value = "original" }, redo: { value = "a" }
+        ))
+        value = "a"
+        history.register(.init(
+            name: "Edit Transcript", cost: 24, coalescingKey: "field",
+            undo: { value = "a" }, redo: { value = "alpha" }
+        ))
+        value = "alpha"
 
-        try await store.install(data)
-        let installed = await store.isInstalled()
-        XCTAssertTrue(installed)
-        let modelURL = await store.modelURL
-        XCTAssertEqual(try Data(contentsOf: modelURL), data)
+        XCTAssertEqual(history.undoEntries.count, 1)
+        try await history.undo()
+        XCTAssertEqual(value, "original")
+        try await history.redo()
+        XCTAssertEqual(value, "alpha")
+    }
 
-        await XCTAssertThrowsErrorAsync {
-            try await store.install(Data("wrong".utf8))
+    @MainActor
+    func testUndoHistoryKeepsFailedEntryAndClearsRedoAfterNewWork() async throws {
+        enum FixtureError: Error { case failed }
+        let history = StudioUndoHistory()
+        history.register(.init(name: "Fail", cost: 1, coalescingKey: nil, undo: { throw FixtureError.failed }, redo: {}))
+        do {
+            try await history.undo()
+            XCTFail("Expected undo to fail")
+        } catch is FixtureError {
+            XCTAssertTrue(history.canUndo)
+            XCTAssertFalse(history.canRedo)
         }
+
+        history.removeAll()
+        history.register(.init(name: "First", cost: 1, coalescingKey: nil, undo: {}, redo: {}))
+        try await history.undo()
+        XCTAssertTrue(history.canRedo)
+        history.register(.init(name: "Second", cost: 1, coalescingKey: nil, undo: {}, redo: {}))
+        XCTAssertFalse(history.canRedo)
+    }
+
+    @MainActor
+    func testUndoHistoryEnforcesEntryAndCostLimits() {
+        let history = StudioUndoHistory(maximumEntries: 3, maximumCost: 10)
+        for index in 0..<6 {
+            history.register(.init(name: "Edit \(index)", cost: 4, coalescingKey: nil, undo: {}, redo: {}))
+        }
+        XCTAssertEqual(history.undoEntries.count, 2)
+        XCTAssertLessThanOrEqual(history.estimatedCost, 10)
+        XCTAssertEqual(history.undoName, "Edit 5")
     }
 
     static let artifactRoot: URL = {

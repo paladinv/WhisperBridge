@@ -41,21 +41,31 @@ targets:
     platform: macOS
     sources:
       - path: Sources/WhisperBridge
+      - path: Sources/WhisperBridgeCLI/MLXEngine.swift
+      - path: Sources/WhisperBridgeCLI/NemotronEngine.swift
+      - path: Vendor/nemo-speech
+        type: folder
+        buildPhase: resources
     resources:
       - path: Sources/WhisperBridge/Resources
     dependencies:
       - target: WhisperBridgeCore
       - package: ZIPFoundation
+      - package: FluidAudio
+        product: FluidAudio
+      - package: MLXAudio
+        product: MLXAudioSTT
       - framework: Vendor/whisper.framework
         embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.paladinv.WhisperBridge
         PRODUCT_NAME: WhisperBridge
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: WhisperBridge
-        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Sources/WhisperBridge/Info.plist
         INFOPLIST_KEY_NSHumanReadableCopyright: Copyright © 2026 paladinv
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: WhisperBridge records audio only when you choose Record.
+        INFOPLIST_KEY_NSAudioCaptureUsageDescription: WhisperBridge captures system audio only when you explicitly select it.
         CODE_SIGN_ENTITLEMENTS: Sources/WhisperBridge/WhisperBridge.entitlements
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -64,6 +74,7 @@ targets:
     scheme:
       testTargets:
         - WhisperBridgeTests
+        - WhisperBridgeUITests
   WhisperBridgeTests:
     type: bundle.unit-test
     platform: macOS
@@ -73,15 +84,37 @@ targets:
       - path: Sources/WhisperBridge/ModelStore.swift
       - path: Sources/WhisperBridge/AudioDecoder.swift
       - path: Sources/WhisperBridge/WhisperEngine.swift
+      - path: Sources/WhisperBridge/SpeechModels.swift
+      - path: Sources/WhisperBridge/ExternalMediaImporter.swift
+      - path: Sources/WhisperBridge/AudioStudioEngine.swift
+      - path: Sources/WhisperBridgeCLI/MLXEngine.swift
+      - path: Sources/WhisperBridgeCLI/NemotronEngine.swift
     dependencies:
       - target: WhisperBridgeCore
       - framework: Vendor/whisper.framework
         embed: false
+      - package: ZIPFoundation
+        product: ZIPFoundation
+      - package: MLXAudio
+        product: MLXAudioSTT
+      - package: FluidAudio
+        product: FluidAudio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.paladinv.WhisperBridgeTests
         GENERATE_INFOPLIST_FILE: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/Vendor"
+  WhisperBridgeUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Tests/WhisperBridgeUITests
+    dependencies:
+      - target: WhisperBridge
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.paladinv.WhisperBridgeUITests
+        GENERATE_INFOPLIST_FILE: YES
   WhisperBridgeCLI:
     type: tool
     platform: macOS
@@ -96,6 +129,8 @@ targets:
         embed: false
       - package: MLXAudio
         product: MLXAudioSTT
+      - package: FluidAudio
+        product: FluidAudio
     settings:
       base:
         PRODUCT_NAME: WhisperBridgeCLI

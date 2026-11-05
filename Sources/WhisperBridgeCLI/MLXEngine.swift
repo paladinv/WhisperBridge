@@ -36,17 +36,17 @@ struct MLXEngine: Sendable {
         let meanSquare = samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(max(samples.count, 1))
         guard meanSquare > 1e-8 else { throw AppFailure.noSpeech }
         guard engine != "canaryQwen" else {
-            throw CLIError("model_unavailable", "Canary-Qwen is unavailable until a verified native checkpoint is released.")
+            throw AppFailure.modelUnsupported("Canary-Qwen is unavailable until a verified native checkpoint is released.")
         }
         guard let modelType = Self.modelType(for: engine) else {
-            throw CLIError("unsupported_engine", "The selected speech engine is unsupported.")
+            throw AppFailure.modelUnsupported("The selected speech engine is unsupported.")
         }
 
         let payload = modelDirectory
             .appendingPathComponent("mlx-audio", isDirectory: true)
             .appendingPathComponent(repository.replacingOccurrences(of: "/", with: "_"), isDirectory: true)
         guard FileManager.default.fileExists(atPath: payload.appendingPathComponent("config.json").path) else {
-            throw CLIError("model_unavailable", "The selected speech model is incomplete.")
+            throw AppFailure.modelUnavailable
         }
 
         // Some MLX Audio adapters expose only repository-based loaders. Point every

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import type { ModelDescriptor, OutputStyle } from "./modelCatalog";
+import { sanitizeDiagnosticErrorCode, type DiagnosticErrorCode, type DiagnosticOutcome, type DiagnosticStageCode } from "./diagnostics";
 
 export interface HelperProgress {
   stage: "validating" | "decoding" | "transcribing" | "diarizing";
@@ -9,7 +10,7 @@ export interface HelperProgress {
 }
 
 interface HelperEvent {
-  type: "stage" | "progress" | "result" | "error";
+  type: "stage" | "progress" | "result" | "error" | "diagnostic";
   stage?: HelperProgress["stage"];
   progress?: number;
   text?: string;
@@ -19,7 +20,17 @@ interface HelperEvent {
   segments?: HelperSegment[];
   speakers?: Array<{ id: string; name: string }>;
   duration?: number;
+  durationMs?: number;
+  peakResidentBytes?: number;
   transcriptID?: string;
+  outcome?: string;
+}
+
+export interface HelperDiagnostic {
+  stageCode?: DiagnosticStageCode;
+  errorCode?: DiagnosticErrorCode;
+  outcome?: DiagnosticOutcome;
+  durationMs?: number;
 }
 
 export interface HelperSegment {
@@ -38,6 +49,7 @@ export interface HelperResult {
   speakers?: Array<{ id: string; name: string }>;
   duration?: number;
   transcriptID?: string;
+  peakResidentBytes?: number;
 }
 
 export interface HelperV3Options {
@@ -86,7 +98,8 @@ export async function runHelper(
   signal: AbortSignal,
   onProgress: (progress: HelperProgress) => void,
   helperPath?: string,
-  options: HelperV3Options = {}
+  options: HelperV3Options = {},
+  onDiagnostic?: (event: HelperDiagnostic) => void
 ): Promise<HelperResult> {
   const executable = helperPath ?? (await resolveHelperPath());
   return await new Promise<HelperResult>((resolve, reject) => {
@@ -120,12 +133,26 @@ export async function runHelper(
       if (event.type === "progress" && event.stage) {
         onProgress({ stage: event.stage, fraction: event.progress });
       }
+      if (event.type === "diagnostic") {
+        const stageCode: DiagnosticStageCode | undefined = event.stage === "validating" ? "media_inspection" :
+          event.stage === "decoding" ? "audio_decode" : event.stage === "transcribing" ? "transcription" :
+            event.stage === "diarizing" ? "diarization" : undefined;
+        const outcome = ["started", "succeeded", "failed", "cancelled"].includes(event.outcome ?? "")
+          ? event.outcome as DiagnosticOutcome : undefined;
+        const durationMs = Number.isFinite(event.durationMs) && event.durationMs! >= 0 ? event.durationMs : undefined;
+        if (stageCode !== undefined || outcome !== undefined) {
+          onDiagnostic?.({ stageCode, outcome, durationMs, errorCode: event.code === undefined ? undefined : sanitizeDiagnosticErrorCode(event.code) });
+        }
+      }
       if (event.type === "result" && event.text) {
         result = { text: event.text, detectedLanguage: event.detectedLanguage };
         if (event.segments) result.segments = event.segments;
         if (event.speakers) result.speakers = event.speakers;
         if (event.duration !== undefined) result.duration = event.duration;
         if (event.transcriptID) result.transcriptID = event.transcriptID;
+        if (Number.isSafeInteger(event.peakResidentBytes) && event.peakResidentBytes! >= 0) {
+          result.peakResidentBytes = event.peakResidentBytes;
+        }
       }
       if (event.type === "error") {
         helperError = new Error(event.message || "Transcription failed.");

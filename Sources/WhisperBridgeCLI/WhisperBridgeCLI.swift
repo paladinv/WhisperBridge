@@ -43,9 +43,12 @@ private struct Event: Encodable {
     var segments: [HelperSegment]?
     var speakers: [HelperSpeaker]?
     var duration: Double?
+    var durationMs: Double?
+    var peakResidentBytes: UInt64?
     var transcriptID: String?
     var code: String?
     var message: String?
+    var outcome: String?
 }
 
 private struct HelperSpeaker: Encodable {
@@ -103,6 +106,18 @@ private final class SignalCancellation: @unchecked Sendable {
 private struct WhisperBridgeCLI {
     static func main() async {
         let output = Output()
+        let diagnosticStart = ContinuousClock.now
+        func diagnosticDurationMilliseconds() -> Double {
+            let duration = diagnosticStart.duration(to: .now)
+            return Double(duration.components.seconds) * 1_000 + Double(duration.components.attoseconds) / 1e15
+        }
+        func safeDiagnosticCode(_ code: String) -> String {
+            let allowed = Set([
+                "cancelled", "invalid_audio", "invalid_language", "malformed_request", "model_unavailable",
+                "unsupported_macos", "unsupported_protocol", "unexpected"
+            ])
+            return allowed.contains(code) ? code : "unexpected"
+        }
         // Third-party inference libraries use print() for diagnostics. Keep stdout reserved
         // for the JSON-lines helper protocol and send library diagnostics to stderr.
         _ = Darwin.dup2(STDERR_FILENO, STDOUT_FILENO)
@@ -145,16 +160,22 @@ private struct WhisperBridgeCLI {
             guard let audioPath = request.audioPath else { throw CLIError("malformed_request", "The audio path is required.") }
             let audioURL = URL(fileURLWithPath: audioPath)
             let cancellation = SignalCancellation()
+            output.send(Event(type: "diagnostic", stage: "validating", outcome: "started"))
             output.send(Event(type: "stage", stage: "validating"))
             let decoder = AudioDecoder()
             let selection = try await decoder.inspect(audioURL)
 
+            output.send(Event(type: "diagnostic", stage: "decoding"))
             output.send(Event(type: "stage", stage: "decoding"))
             let range = try request.timeRange?.validated(duration: selection.duration)
+            if request.engine == "nemotron" && (range.map { $0.end - $0.start } ?? selection.duration) > NemotronEngine.maximumDurationSeconds {
+                throw AppFailure.audioTooLong
+            }
             let samples = try await decoder.decode(selection, range: range) { progress in
                 output.send(Event(type: "progress", stage: "decoding", progress: progress))
             }
 
+            output.send(Event(type: "diagnostic", stage: "transcribing"))
             output.send(Event(type: "stage", stage: "transcribing"))
             var text: String
             var detectedLanguage: String?
@@ -182,7 +203,7 @@ private struct WhisperBridgeCLI {
                     samples: samples,
                     modelURL: modelURL,
                     language: language,
-                    timestampGranularity: request.timestampGranularity ?? .segment,
+                    timestampGranularity: request.diarization == true ? .word : (request.timestampGranularity ?? .segment),
                     decodingOptions: request.decodingOptions ?? DecodingPreset.balanced.options,
                     timeOffset: range?.start ?? 0,
                     cancellation: cancellation.transcription
@@ -200,23 +221,51 @@ private struct WhisperBridgeCLI {
                       let modelDirectory = request.modelDirectory else {
                     throw CLIError("malformed_request", "The version 2 model request is incomplete.")
                 }
-                let result = try await MLXEngine().transcribe(
-                    samples: samples,
-                    engine: engine,
-                    repository: repository,
-                    modelDirectory: URL(fileURLWithPath: modelDirectory),
-                    language: request.language,
-                    outputStyle: request.outputStyle ?? "plain"
-                )
+                let result: MLXTranscriptionResult
+                if engine == "nemotron" {
+                    guard let entryFile = request.entryFile else { throw AppFailure.modelUnavailable }
+                    result = try await NemotronEngine().transcribe(
+                        samples: samples,
+                        modelDirectory: URL(fileURLWithPath: modelDirectory),
+                        entryFile: entryFile,
+                        language: request.language,
+                        diarize: request.diarization == true,
+                        wordTimestamps: request.timestampGranularity == .word
+                    )
+                } else {
+                    result = try await MLXEngine().transcribe(
+                        samples: samples,
+                        engine: engine,
+                        repository: repository,
+                        modelDirectory: URL(fileURLWithPath: modelDirectory),
+                        language: request.language,
+                        outputStyle: request.outputStyle ?? "plain"
+                    )
+                }
                 text = result.text
                 detectedLanguage = result.detectedLanguage
                 let offset = range?.start ?? 0
                 let decodedDuration = Double(samples.count) / AudioDecoder.targetSampleRate
+                let labels = result.segments.compactMap(\.speaker).reduce(into: [String]()) { values, label in
+                    if !values.contains(label) { values.append(label) }
+                }
+                let identities = Dictionary(uniqueKeysWithValues: labels.enumerated().map { ($0.element, UUID()) })
+                speakers = labels.enumerated().map { item in
+                    TranscriptSpeaker(
+                        id: identities[item.element]!,
+                        name: "Speaker \(item.offset + 1)",
+                        colorIndex: item.offset
+                    )
+                }
                 coreSegments = result.segments.map { item in
                     TranscriptSegment(
                         start: (item.start ?? 0) + offset,
                         end: max((item.start ?? 0) + offset, (item.end ?? decodedDuration) + offset),
+                        speakerID: item.speaker.flatMap { identities[$0] },
                         rawText: item.text,
+                        words: (item.words ?? []).map { word in
+                            TranscriptWord(start: word.start.map { $0 + offset }, end: word.end.map { $0 + offset }, rawText: word.text)
+                        },
                         timingIsApproximate: item.start == nil || item.end == nil
                     )
                 }
@@ -225,13 +274,19 @@ private struct WhisperBridgeCLI {
                 }
             }
 
-            if request.diarization == true {
+            coreSegments = TranscriptQualityFilter.removingPathologicalRepetitions(from: coreSegments)
+            if request.engine != "nemotron" {
+                text = coreSegments.map(\.rawText).joined(separator: " ")
+            }
+
+            if request.diarization == true && speakers.isEmpty && request.engine != "nemotron" {
                 guard #available(macOS 15.0, *) else {
                     throw CLIError("unsupported_macos", "Speaker diarization requires macOS 15 or newer.")
                 }
                 guard let directory = request.diarizationModelDirectory else {
                     throw CLIError("model_unavailable", "Install the verified FluidAudio diarization assets before enabling speaker detection.")
                 }
+                output.send(Event(type: "diagnostic", stage: "diarizing"))
                 output.send(Event(type: "stage", stage: "diarizing"))
                 let diarization = try await DiarizationService.process(
                     samples: samples,
@@ -275,18 +330,33 @@ private struct WhisperBridgeCLI {
                     overlap: item.hasOverlappingSpeech
                 )
             }
+            output.send(Event(type: "diagnostic", durationMs: diagnosticDurationMilliseconds(), outcome: "succeeded"))
+            var resourceUsage = rusage()
+            var peakResidentBytes = Darwin.getrusage(RUSAGE_SELF, &resourceUsage) == 0
+                ? UInt64(max(0, resourceUsage.ru_maxrss))
+                : nil
+            if request.engine == "nemotron" {
+                var childUsage = rusage()
+                if Darwin.getrusage(RUSAGE_CHILDREN, &childUsage) == 0 {
+                    peakResidentBytes = max(peakResidentBytes ?? 0, UInt64(max(0, childUsage.ru_maxrss)))
+                }
+            }
             output.send(Event(
                 type: "result", text: text, detectedLanguage: detectedLanguage,
                 segments: helperSegments, speakers: speakers.map { HelperSpeaker(id: $0.id.uuidString, name: $0.name) },
-                duration: selection.duration, transcriptID: transcriptID
+                duration: selection.duration, durationMs: diagnosticDurationMilliseconds(),
+                peakResidentBytes: peakResidentBytes, transcriptID: transcriptID
             ))
         } catch is CancellationError {
+            output.send(Event(type: "diagnostic", durationMs: diagnosticDurationMilliseconds(), code: "cancelled", outcome: "cancelled"))
             output.send(Event(type: "error", code: "cancelled", message: "Transcription was cancelled."))
             Darwin.exit(130)
         } catch let error as CLIError {
+            output.send(Event(type: "diagnostic", durationMs: diagnosticDurationMilliseconds(), code: safeDiagnosticCode(error.code), outcome: "failed"))
             output.send(Event(type: "error", code: error.code, message: error.message))
             Darwin.exit(2)
         } catch let error as AppFailure {
+            output.send(Event(type: "diagnostic", durationMs: diagnosticDurationMilliseconds(), code: "unexpected", outcome: "failed"))
             output.send(Event(
                 type: "error",
                 code: String(describing: error),
@@ -294,6 +364,7 @@ private struct WhisperBridgeCLI {
             ))
             Darwin.exit(2)
         } catch {
+            output.send(Event(type: "diagnostic", durationMs: diagnosticDurationMilliseconds(), code: "unexpected", outcome: "failed"))
             let detail = String(error.localizedDescription.prefix(500))
                 .replacingOccurrences(of: "\n", with: " ")
             output.send(Event(
