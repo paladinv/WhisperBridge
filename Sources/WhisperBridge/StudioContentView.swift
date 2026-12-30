@@ -11,6 +11,12 @@ struct ContentView: View {
     @State private var showPrivacyStorage = false
     @State private var showSpeakers = false
     @State private var showAdvanced = false
+    @State private var showTranscriptFilterPresetSheet = false
+    @State private var showTranscriptRangeFilterPopover = false
+    @State private var showLibraryOrganizer = false
+    @State private var showLibraryStorage = false
+    @State private var showLibraryFilters = false
+    @State private var libraryOrganizerIDs: [UUID] = []
     @State private var isDropTarget = false
     @FocusState private var isLibraryRenameFocused: Bool
 
@@ -23,7 +29,7 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 600, ideal: 760)
         } detail: {
             inspector
-                .navigationSplitViewColumnWidth(min: 280, ideal: 300, max: 360)
+                .navigationSplitViewColumnWidth(min: 300, ideal: 320, max: 380)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 1200, minHeight: 700)
@@ -33,9 +39,12 @@ struct ContentView: View {
         .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTarget) { model.receiveDrop($0) }
         .sheet(isPresented: $showModels) { ModelManagerView(model: model) }
         .sheet(isPresented: $showPrivacyStorage) { PrivacyStorageView(model: model) }
+        .sheet(isPresented: $showTranscriptFilterPresetSheet) { TranscriptFilterPresetSheet(model: model) }
         .sheet(item: Binding(get: { model.presentedLibraryDetails }, set: { if $0 == nil { model.dismissLibraryInfo() } })) { details in
-            LibraryInfoView(details: details)
+            LibraryInfoView(model: model, details: details)
         }
+        .sheet(isPresented: $showLibraryOrganizer) { LibraryOrganizerView(model: model, ids: libraryOrganizerIDs) }
+        .sheet(isPresented: $showLibraryStorage) { LibraryStorageView(model: model) }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active, model.isProjectDirty { model.saveProject() }
         }
@@ -53,20 +62,80 @@ struct ContentView: View {
             }
             .padding(14)
 
-            Picker("Library View", selection: $model.libraryView) {
-                ForEach(LibraryView.allCases) { view in Label(view.title, systemImage: view.systemImage).tag(view) }
+            HStack(spacing: 6) {
+                Picker("Library View", selection: $model.libraryView) {
+                    ForEach([LibraryView.library, .favorites, .trash]) { view in
+                        Label(view.title, systemImage: view.systemImage).tag(view)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .accessibilityIdentifier("LibraryViewPicker")
+                Menu {
+                    Button("Recently Opened") { model.libraryView = .recent }
+                    Button("Pinned") { model.libraryView = .pinned }
+                } label: {
+                    Image(systemName: model.libraryView == .recent ? "clock" : "pin")
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("Library Shortcuts")
+                .accessibilityIdentifier("LibraryShortcutsMenu")
             }
-            .pickerStyle(.segmented).labelsHidden()
             .padding(.horizontal, 12)
-            .accessibilityIdentifier("LibraryViewPicker")
 
             HStack(spacing: 6) {
-                TextField("Filter names and files", text: $model.libraryFilterText)
+                TextField("Find Library entries", text: $model.libraryFilterText)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("LibraryFilterField")
+                Button { showLibraryFilters.toggle() } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                    .buttonStyle(.borderless)
+                    .popover(isPresented: $showLibraryFilters, arrowEdge: .trailing) {
+                        LibraryFilterPopover(model: model, onSave: model.promptToSaveLibraryView)
+                    }
+                    .accessibilityLabel("Filter Library")
+                    .accessibilityIdentifier("LibraryFiltersButton")
                 librarySortMenu
             }
             .padding(.horizontal, 12)
+
+            HStack(spacing: 6) {
+                Menu {
+                    Button("All Collections") { model.selectedLibraryCollectionID = nil }
+                    Divider()
+                    ForEach(model.libraryCollections) { collection in
+                        Button(collection.name) { model.selectedLibraryCollectionID = collection.id }
+                    }
+                    Divider()
+                    Button("New Collection…") { promptForCollection() }
+                    Button("Manage Collections & Tags…") { presentLibraryOrganizer(Array(model.selectedLibraryIDs)) }
+                } label: {
+                    Label(model.libraryCollections.first(where: { $0.id == model.selectedLibraryCollectionID })?.name ?? "Collections", systemImage: "folder")
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityIdentifier("LibraryCollectionsMenu")
+                Menu {
+                    Button("All Entries") { model.selectedLibrarySavedSearchID = nil }
+                    Divider()
+                    ForEach(model.librarySavedSearches) { saved in
+                        Button(saved.name) { model.selectedLibrarySavedSearchID = saved.id }
+                    }
+                    if !model.librarySavedSearches.isEmpty { Divider() }
+                    Button("Save Current Filters…") { model.promptToSaveLibraryView() }
+                    if let selected = model.selectedLibrarySavedSearchID {
+                        if let saved = model.librarySavedSearches.first(where: { $0.id == selected }) {
+                            Button("Rename Selected Smart Collection…") { promptToRenameSmartCollection(saved) }
+                        }
+                        Button("Delete Selected Smart Collection", role: .destructive) { model.deleteSmartCollection(selected) }
+                    }
+                } label: {
+                    Label(model.librarySavedSearches.first(where: { $0.id == model.selectedLibrarySavedSearchID })?.name ?? "Smart Views", systemImage: "sparkle.magnifyingglass")
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityIdentifier("LibrarySmartViewsMenu")
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
 
             VStack(spacing: 6) {
                 TextField("Search transcript content", text: $model.searchText)
@@ -99,6 +168,7 @@ struct ContentView: View {
                 Section(model.libraryView.title) {
                     ForEach(model.library) { item in
                         HStack(spacing: 8) {
+                            if item.isPinned { Image(systemName: "pin.fill").foregroundStyle(.orange) }
                             Image(systemName: item.isFavorite ? "star.fill" : "waveform")
                                 .foregroundStyle(item.isFavorite ? .yellow : .secondary)
                             VStack(alignment: .leading, spacing: 3) {
@@ -112,8 +182,12 @@ struct ContentView: View {
                                 } else {
                                     Text(item.title).lineLimit(1)
                                 }
-                                Text(item.speakerNames.isEmpty ? item.sourceFilename : item.speakerNames.joined(separator: ", "))
+                                let organizationLabels = item.collectionNames.map { "▸ \($0)" } + item.tags.map { "#\($0)" }
+                                Text(organizationLabels.isEmpty
+                                    ? (item.speakerNames.isEmpty ? item.sourceFilename : item.speakerNames.joined(separator: ", "))
+                                    : organizationLabels.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(item.workflowStatus.title).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                             }
                             Spacer(minLength: 0)
                             if item.trashedAt != nil { Image(systemName: "trash").foregroundStyle(.secondary) }
@@ -143,6 +217,10 @@ struct ContentView: View {
                 Text("Date Created").tag(LibrarySortField.createdAt)
                 Text("Date Modified").tag(LibrarySortField.updatedAt)
                 Text("Duration").tag(LibrarySortField.duration)
+                Text("Language").tag(LibrarySortField.language)
+                Text("Speaker Count").tag(LibrarySortField.speakerCount)
+                Text("Audio Size").tag(LibrarySortField.audioSize)
+                Text("Recently Opened").tag(LibrarySortField.lastOpenedAt)
             }
             Picker("Direction", selection: $model.librarySort.direction) {
                 Text("Ascending").tag(LibrarySortDirection.ascending)
@@ -194,6 +272,9 @@ struct ContentView: View {
                 .accessibilityIdentifier("DuplicateLibraryEntries")
             Button("Favorite / Unfavorite") { model.toggleFavoriteForLibrarySelection() }
                 .accessibilityIdentifier("ToggleFavoriteLibraryEntries")
+            Button("Pin / Unpin") { model.togglePinnedForLibrarySelection() }
+            Button("Organize Selection…") { presentLibraryOrganizer(Array(model.selectedLibraryIDs)) }
+                .accessibilityIdentifier("OrganizeLibraryEntries")
             Divider()
             Button("Export…") { model.exportLibrarySelection() }
                 .accessibilityIdentifier("ExportLibraryEntries")
@@ -218,6 +299,8 @@ struct ContentView: View {
             Button("Rename") { model.beginLibraryRename(item.id) }
             Button("Duplicate") { model.selectedLibraryIDs = [item.id]; model.duplicateLibrarySelection() }
             Button(item.isFavorite ? "Unfavorite" : "Favorite") { model.selectedLibraryIDs = [item.id]; model.toggleFavoriteForLibrarySelection() }
+            Button(item.isPinned ? "Unpin" : "Pin") { model.selectedLibraryIDs = [item.id]; model.togglePinnedForLibrarySelection() }
+            Button("Organize…") { presentLibraryOrganizer([item.id]) }
             Divider()
             Button("Export…") { model.selectedLibraryIDs = [item.id]; model.exportLibrarySelection() }
             Button("Get Info") { model.showLibraryInfo(item.id) }
@@ -225,6 +308,35 @@ struct ContentView: View {
             Divider()
             Button("Move to Trash", role: .destructive) { model.selectedLibraryIDs = [item.id]; model.moveLibrarySelectionToTrash() }
         }
+    }
+
+    private func presentLibraryOrganizer(_ ids: [UUID]) {
+        libraryOrganizerIDs = ids
+        showLibraryOrganizer = true
+    }
+
+    private func promptForCollection() {
+        let alert = NSAlert()
+        alert.messageText = "New Library Collection"
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.placeholderString = "Collection name"
+        alert.accessoryView = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.createLibraryCollection(named: field.stringValue)
+    }
+
+    private func promptToRenameSmartCollection(_ saved: LibrarySavedSearch) {
+        let alert = NSAlert()
+        alert.messageText = "Rename Smart Collection"
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = saved.name
+        alert.accessoryView = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.renameSmartCollection(saved.id, to: field.stringValue)
     }
 
     private var batchQueue: some View {
@@ -366,10 +478,11 @@ struct ContentView: View {
 
                 HStack(spacing: 12) {
                     if model.isModelInstalled {
-                        Button("Transcribe Selected Range", systemImage: "text.bubble") { model.transcribe() }
+                        Button("Transcribe Full Audio", systemImage: "text.bubble") { model.transcribe() }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
-                            .disabled(!model.canTranscribe || model.rangeEnd <= model.rangeStart)
+                            .disabled(!model.canTranscribe)
+                            .help("Transcribe the complete recording. The selected range is for playback and editing.")
                             .accessibilityIdentifier("TranscribeButton")
                     } else {
                         Button("Choose Speech Model…", systemImage: "cpu") { showModels = true }
@@ -444,6 +557,11 @@ struct ContentView: View {
                 Menu {
                     Toggle("Match Case", isOn: $model.transcriptSearchOptions.caseSensitive)
                     Toggle("Whole Words", isOn: $model.transcriptSearchOptions.wholeWord)
+                    Picker("Search Text", selection: $model.transcriptSearchOptions.textScope) {
+                        Text("Displayed Text").tag(TranscriptSearchTextScope.displayed)
+                        Text("Original Transcript").tag(TranscriptSearchTextScope.original)
+                        Text("Displayed and Original").tag(TranscriptSearchTextScope.both)
+                    }
                     Divider()
                     Button("Insert Exact Phrase  \"…\"") { model.insertTranscriptSearchSyntax("\"\"") }
                     Button("Insert Wildcard  *") { model.insertTranscriptSearchSyntax("*") }
@@ -463,6 +581,9 @@ struct ContentView: View {
                     .accessibilityLabel(model.transcriptMatchStatus)
                     .accessibilityValue(model.transcriptMatchStatus)
                     .accessibilityIdentifier("TranscriptMatchStatus")
+                Text("\(model.visibleTranscriptSegments.count) visible · \(model.transcriptFilterCounts.queryMatchedSegments) matching segments")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("TranscriptFilterResultCount")
                 Button("Previous", systemImage: "chevron.up") { model.selectNextTranscriptMatch(reverse: true) }
                     .labelStyle(.iconOnly).disabled(model.transcriptMatches.isEmpty)
                     .keyboardShortcut(.return, modifiers: [.shift])
@@ -475,30 +596,75 @@ struct ContentView: View {
             }
             HStack(spacing: 9) {
                 Menu {
+                    Section("Saved Presets") {
+                        if model.transcriptFilterPresets.isEmpty {
+                            Text("No saved presets")
+                        } else {
+                            ForEach(model.transcriptFilterPresets) { preset in
+                                Button(preset.name) { model.applyTranscriptFilterPreset(preset) }
+                            }
+                            Menu("Remove Preset") {
+                                ForEach(model.transcriptFilterPresets) { preset in
+                                    Button(preset.name, role: .destructive) {
+                                        model.deleteTranscriptFilterPreset(preset.id)
+                                    }
+                                }
+                            }
+                        }
+                        Button("Save Current Filters…") { showTranscriptFilterPresetSheet = true }
+                    }
+                    Divider()
                     Section("Status") {
                         Picker("Status", selection: $model.transcriptFilterState.status) {
-                            Text("All Segments").tag(TranscriptFilterStatus.all)
-                            Text("Active Only").tag(TranscriptFilterStatus.active)
-                            Text("Deleted Only").tag(TranscriptFilterStatus.deleted)
+                            Text("All Segments (\(model.transcriptFilterCounts.queryMatchedSegments))").tag(TranscriptFilterStatus.all)
+                            Text("Active Only (\(model.transcriptFilterCounts.activeSegments))").tag(TranscriptFilterStatus.active)
+                            Text("Deleted Only (\(model.transcriptFilterCounts.deletedSegments))").tag(TranscriptFilterStatus.deleted)
                         }
                     }
-                    Section("Speakers") {
+                    Section("Include Speakers") {
                         ForEach(document.speakers) { speaker in
                             Button {
                                 model.toggleTranscriptSpeakerFilter(speaker.id)
                             } label: {
-                                Label(speaker.name, systemImage: model.transcriptFilterState.speakerIDs.contains(speaker.id) ? "checkmark" : "person")
+                                Label("\(speaker.name) (\(model.transcriptFilterCounts.speakers[speaker.id, default: 0]))", systemImage: model.transcriptFilterState.speakerIDs.contains(speaker.id) ? "checkmark" : "person")
                             }
                         }
-                        Toggle("Unassigned", isOn: $model.transcriptFilterState.includesUnassignedSpeaker)
+                        Toggle("Unassigned (\(model.transcriptFilterCounts.unassignedSpeaker))", isOn: $model.transcriptFilterState.includesUnassignedSpeaker)
+                    }
+                    Section("Exclude Speakers") {
+                        ForEach(document.speakers) { speaker in
+                            Button {
+                                model.toggleExcludedTranscriptSpeakerFilter(speaker.id)
+                            } label: {
+                                Label("\(speaker.name) (\(model.transcriptFilterCounts.speakers[speaker.id, default: 0]))", systemImage: model.transcriptFilterState.excludedSpeakerIDs.contains(speaker.id) ? "checkmark" : "person.crop.circle.badge.xmark")
+                            }
+                        }
                     }
                     Section("Flags") {
-                        Toggle("Favorites Only", isOn: $model.transcriptFilterState.favoritesOnly)
-                        Toggle("Overlapping Speech Only", isOn: $model.transcriptFilterState.overlappingSpeechOnly)
-                        Toggle("Approximate Timing Only", isOn: $model.transcriptFilterState.approximateTimingOnly)
+                        Toggle("Favorites Only (\(model.transcriptFilterCounts.favorites))", isOn: $model.transcriptFilterState.favoritesOnly)
+                        Toggle("Overlapping Speech Only (\(model.transcriptFilterCounts.overlappingSpeech))", isOn: $model.transcriptFilterState.overlappingSpeechOnly)
+                        Toggle("Approximate Timing Only (\(model.transcriptFilterCounts.approximateTiming))", isOn: $model.transcriptFilterState.approximateTimingOnly)
+                        Toggle("Hidden Fillers (\(model.transcriptFilterCounts.hiddenFillers))", isOn: $model.transcriptFilterState.hiddenFillersOnly)
+                        Toggle("Missing Word Timing (\(model.transcriptFilterCounts.missingWordTiming))", isOn: $model.transcriptFilterState.missingWordTimingOnly)
                         Toggle("Selected Time Range Only", isOn: $model.transcriptFilterState.selectedRangeOnly)
                     }
+                    Section("Text Review") {
+                        Picker("Edit State", selection: $model.transcriptFilterState.textEditStatus) {
+                            Text("All Text (\(model.transcriptFilterCounts.queryMatchedSegments))").tag(TranscriptTextEditStatus.all)
+                            Text("Edited (\(model.transcriptFilterCounts.editedText))").tag(TranscriptTextEditStatus.edited)
+                            Text("Untouched (\(model.transcriptFilterCounts.uneditedText))").tag(TranscriptTextEditStatus.unedited)
+                        }
+                    }
+                    Section("Time and Duration") {
+                        Button {
+                            showTranscriptRangeFilterPopover = true
+                        } label: {
+                            Label(transcriptRangeFilterLabel, systemImage: "clock")
+                        }
+                        .accessibilityIdentifier("TranscriptTimeRangeFilter")
+                    }
                     Divider()
+                    Text("Counts reflect the current search before filters.")
                     Button("Clear Filters") { model.resetTranscriptFilters() }
                         .disabled(model.activeTranscriptFilterCount == 0)
                 } label: {
@@ -535,6 +701,9 @@ struct ContentView: View {
                 }
                 .disabled(model.selectedSegmentIDs.isEmpty)
             }
+            if let document = model.currentDocument, model.activeTranscriptFilterCount > 0 {
+                transcriptFilterChips(document)
+            }
             if let error = model.transcriptQueryError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red)
@@ -542,6 +711,86 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+        .popover(isPresented: $showTranscriptRangeFilterPopover, arrowEdge: .bottom) {
+            TranscriptRangeFilterPopover(model: model)
+                .frame(width: 350)
+                .padding(16)
+        }
+    }
+
+    private var transcriptRangeFilterLabel: String {
+        let filter = model.transcriptFilterState
+        if let range = filter.timeRange {
+            return "Time \(TranscriptFormatting.timestamp(range.start))–\(TranscriptFormatting.timestamp(range.end))…"
+        }
+        if filter.minimumDuration != nil || filter.maximumDuration != nil { return "Edit Time and Duration…" }
+        return "Set Time and Duration…"
+    }
+
+    @ViewBuilder
+    private func transcriptFilterChips(_ document: TranscriptDocument) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(document.speakers.filter { model.transcriptFilterState.speakerIDs.contains($0.id) }) { speaker in
+                    transcriptFilterChip("Include \(speaker.name)") { model.toggleTranscriptSpeakerFilter(speaker.id) }
+                }
+                ForEach(document.speakers.filter { model.transcriptFilterState.excludedSpeakerIDs.contains($0.id) }) { speaker in
+                    transcriptFilterChip("Exclude \(speaker.name)") { model.toggleExcludedTranscriptSpeakerFilter(speaker.id) }
+                }
+                if model.transcriptFilterState.includesUnassignedSpeaker {
+                    transcriptFilterChip("Unassigned") { model.transcriptFilterState.includesUnassignedSpeaker = false }
+                }
+                if model.transcriptFilterState.status != .all {
+                    let status = model.transcriptFilterState.status
+                    transcriptFilterChip(status == .active ? "Active Only" : "Deleted Only") {
+                        model.transcriptFilterState.status = .all
+                    }
+                }
+                if model.transcriptFilterState.favoritesOnly {
+                    transcriptFilterChip("Favorites") { model.transcriptFilterState.favoritesOnly = false }
+                }
+                if model.transcriptFilterState.overlappingSpeechOnly {
+                    transcriptFilterChip("Overlapping") { model.transcriptFilterState.overlappingSpeechOnly = false }
+                }
+                if model.transcriptFilterState.approximateTimingOnly {
+                    transcriptFilterChip("Approximate Timing") { model.transcriptFilterState.approximateTimingOnly = false }
+                }
+                if model.transcriptFilterState.hiddenFillersOnly {
+                    transcriptFilterChip("Hidden Fillers") { model.transcriptFilterState.hiddenFillersOnly = false }
+                }
+                if model.transcriptFilterState.missingWordTimingOnly {
+                    transcriptFilterChip("Missing Word Timing") { model.transcriptFilterState.missingWordTimingOnly = false }
+                }
+                if model.transcriptFilterState.selectedRangeOnly {
+                    transcriptFilterChip("Selected Range") { model.transcriptFilterState.selectedRangeOnly = false }
+                }
+                if model.transcriptFilterState.timeRange != nil || model.transcriptFilterState.minimumDuration != nil || model.transcriptFilterState.maximumDuration != nil {
+                    transcriptFilterChip("Time / Duration") {
+                        model.setTranscriptRangeAndDurationFilters(timeRange: nil, minimumDuration: nil, maximumDuration: nil)
+                    }
+                }
+                if model.transcriptFilterState.textEditStatus != .all {
+                    transcriptFilterChip(model.transcriptFilterState.textEditStatus == .edited ? "Edited Text" : "Untouched Text") {
+                        model.transcriptFilterState.textEditStatus = .all
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .scrollIndicators(.hidden)
+        .frame(height: 28)
+    }
+
+    private func transcriptFilterChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "xmark.circle.fill")
+                .font(.caption)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.quaternary, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove filter: \(title)")
     }
 
     private func segmentList(_ document: TranscriptDocument) -> some View {
@@ -554,9 +803,20 @@ struct ContentView: View {
                         Text(TranscriptFormatting.timestamp(segment.start))
                             .font(.caption.monospacedDigit()).frame(width: 72, alignment: .leading)
                     }
-                    Text(document.speakers.first(where: { $0.id == segment.speakerID })?.name ?? "—")
-                        .font(.subheadline).frame(width: 90, alignment: .leading).foregroundStyle(.secondary)
-                    if let match = model.activeTranscriptMatch, match.segmentID == segment.id {
+                    let speakerNeedsReview = segment.speakerID == nil && segment.speakerAssignmentConfidence != nil
+                    Text(speakerNeedsReview ? "Review" : document.speakers.first(where: { $0.id == segment.speakerID })?.name ?? "—")
+                        .font(.subheadline).frame(width: 90, alignment: .leading)
+                        .foregroundStyle(speakerNeedsReview ? Color.orange : Color.secondary)
+                        .help(speakerNeedsReview ? "Speaker timing was ambiguous. Assign a speaker or leave this segment unassigned." : "")
+                    if segment.transcriptionNeedsReview {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help("The repeated transcript could not be corrected confidently. Review this text against the audio.")
+                            .accessibilityLabel("Transcript needs review")
+                    }
+                    if let match = model.activeTranscriptMatch,
+                       match.segmentID == segment.id,
+                       match.source == .displayed || segment.editedText == segment.rawText {
                         ActiveMatchTextField(
                             text: Binding(
                                 get: { segment.editedText },
@@ -645,8 +905,29 @@ struct ContentView: View {
                     Text("Word").tag(TimestampGranularity.word)
                         .disabled(model.selectedModel?.supportsWordTimestamps != true)
                 }
+                Picker("Audio channel", selection: Binding(
+                    get: { model.audioInputChannel },
+                    set: { model.setAudioInputChannel($0) }
+                )) {
+                    ForEach(AudioInputChannel.allCases) { channel in
+                        Text(channel.title).tag(channel)
+                    }
+                }
+                .disabled(model.selection?.channelCount != 2)
+                .help("Use the mix normally, or isolate a voice recorded on the left or right stereo channel.")
                 Toggle("Detect speakers", isOn: Binding(get: { model.diarizationEnabled }, set: { model.setDiarizationEnabled($0) }))
                     .accessibilityIdentifier("detect-speakers-toggle")
+                Picker("Speaker separation", selection: Binding(
+                    get: { model.diarizationSensitivity },
+                    set: { model.setDiarizationSensitivity($0) }
+                )) {
+                    ForEach(DiarizationSensitivity.allCases) { sensitivity in
+                        Text(sensitivity.title).tag(sensitivity)
+                    }
+                }
+                .accessibilityIdentifier("speaker-separation-picker")
+                .disabled(!model.diarizationEnabled || model.selectedModel?.engine == .nemotron)
+                .help("Choose whether local clustering should favor fewer or more speaker groups.")
                 Button("Advanced Decoding…") { showAdvanced = true }
                     .disabled(model.selectedModel?.supportsAdvancedDecoding != true)
                     .popover(isPresented: $showAdvanced) { advancedInspector.padding().frame(width: 360) }
@@ -698,9 +979,10 @@ struct ContentView: View {
             .tint(model.isRecording ? .red : nil)
             .accessibilityIdentifier("RecordButton")
             if model.selection != nil, model.isModelInstalled {
-                Button("Transcribe", systemImage: "text.bubble.fill") { model.transcribe() }
+                Button("Transcribe Full Audio", systemImage: "text.bubble.fill") { model.transcribe() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!model.canTranscribe || model.rangeEnd <= model.rangeStart)
+                    .disabled(!model.canTranscribe)
+                    .help("Transcribe the complete recording. The selected range is for playback and editing.")
                     .accessibilityIdentifier("TranscribeButton")
             }
             Menu("More", systemImage: "ellipsis.circle") {
@@ -710,6 +992,19 @@ struct ContentView: View {
                 Button("Choose Speech Model…") { showModels = true }
                 Button("Privacy & Storage…") { showPrivacyStorage = true }
                     .accessibilityIdentifier("PrivacyStorageMenuItem")
+                Button("Library Storage & Backup…") {
+                    model.refreshLibraryStorage()
+                    showLibraryStorage = true
+                }
+                    .accessibilityIdentifier("LibraryStorageMenuItem")
+                Divider()
+                if model.isWatchingImportFolder {
+                    Button("Stop Watching \(model.watchedImportFolderName ?? "Folder")") { model.stopWatchingImportFolder() }
+                        .accessibilityIdentifier("StopWatchingImportFolder")
+                } else {
+                    Button("Watch Import Folder…") { model.chooseWatchedImportFolder() }
+                        .accessibilityIdentifier("WatchImportFolder")
+                }
                 if model.isBusy { Button("Cancel Current Operation") { model.cancelWork() } }
             }
         }
@@ -718,43 +1013,49 @@ struct ContentView: View {
     private var transportBar: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 12) {
-                Button(model.isStudioPlaying || (model.player?.rate ?? 0) > 0 ? "Pause" : "Play", systemImage: model.isStudioPlaying || (model.player?.rate ?? 0) > 0 ? "pause.fill" : "play.fill") {
-                    model.playPause()
-                }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
-                .disabled(model.selection == nil)
-                Text(TranscriptFormatting.timestamp(model.playbackTime))
-                    .monospacedDigit().frame(width: 64, alignment: .trailing)
-                Slider(value: Binding(get: { model.playbackTime }, set: { model.seek(to: $0) }), in: 0...max(model.audioTimeline?.duration ?? model.selection?.duration ?? 0.01, 0.01))
+            VStack(spacing: 5) {
+                HStack(spacing: 10) {
+                    Button(model.isStudioPlaying || (model.player?.rate ?? 0) > 0 ? "Pause" : "Play", systemImage: model.isStudioPlaying || (model.player?.rate ?? 0) > 0 ? "pause.fill" : "play.fill") {
+                        model.playPause()
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
+                    .accessibilityLabel(model.isStudioPlaying || (model.player?.rate ?? 0) > 0 ? "Pause playback" : "Play audio")
                     .disabled(model.selection == nil)
-                Text(TranscriptFormatting.timestamp(model.audioTimeline?.duration ?? model.selection?.duration ?? 0))
-                    .monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
-                HStack(spacing: 7) {
-                    Text("Speed").font(.caption).foregroundStyle(.secondary)
-                    Slider(value: $model.playbackSpeed, in: 0.5...3.0, step: 0.05)
-                        .frame(width: 120)
-                        .accessibilityIdentifier("PlaybackSpeedSlider")
-                    Text("\(model.playbackSpeed, specifier: "%.2g")×")
-                        .monospacedDigit().frame(width: 42, alignment: .trailing)
+                    Text(TranscriptFormatting.timestamp(model.playbackTime))
+                        .monospacedDigit().frame(width: 68, alignment: .trailing)
+                    Slider(value: Binding(get: { model.playbackTime }, set: { model.seek(to: $0) }), in: 0...max(model.audioTimeline?.duration ?? model.selection?.duration ?? 0.01, 0.01))
+                        .disabled(model.selection == nil)
+                        .accessibilityLabel("Playback position")
+                    Text(TranscriptFormatting.timestamp(model.audioTimeline?.duration ?? model.selection?.duration ?? 0))
+                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                    HStack(spacing: 7) {
+                        Text("Speed").font(.caption).foregroundStyle(.secondary)
+                        Slider(value: $model.playbackSpeed, in: 0.5...3.0, step: 0.05)
+                            .frame(minWidth: 100, maxWidth: 150)
+                            .accessibilityLabel("Playback speed")
+                            .accessibilityIdentifier("PlaybackSpeedSlider")
+                        Text("\(model.playbackSpeed, specifier: "%.2g")×")
+                            .monospacedDigit().frame(width: 42, alignment: .trailing)
+                    }
                 }
-                Divider().frame(height: 20)
-                if model.isBusy { ProgressView(value: model.progress).frame(width: 90) }
-                if model.isLibraryOperationInProgress {
-                    ProgressView(value: model.libraryOperationProgress).frame(width: 90)
-                    Button("Cancel Library Operation", systemImage: "xmark.circle") { model.cancelLibraryOperation() }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("CancelLibraryOperation")
+                HStack(spacing: 9) {
+                    if model.isBusy { ProgressView(value: model.progress).frame(width: 90) }
+                    if model.isLibraryOperationInProgress {
+                        ProgressView(value: model.libraryOperationProgress).frame(width: 90)
+                        Button("Cancel Library Operation", systemImage: "xmark.circle") { model.cancelLibraryOperation() }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("CancelLibraryOperation")
+                    }
+                    if model.isProjectSaving { ProgressView().controlSize(.small).accessibilityLabel("Saving project") }
+                    Image(systemName: model.errorMessage == nil ? "checkmark.circle" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(model.errorMessage == nil ? Color.secondary : Color.red)
+                    Text(model.errorMessage ?? model.statusMessage)
+                        .font(.caption).foregroundStyle(model.errorMessage == nil ? Color.secondary : Color.red).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if model.isProjectDirty { Text("Unsaved").font(.caption).foregroundStyle(.secondary) }
                 }
-                if model.isProjectSaving { ProgressView().controlSize(.small).accessibilityLabel("Saving project") }
-                Image(systemName: model.errorMessage == nil ? "checkmark.circle" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(model.errorMessage == nil ? Color.secondary : Color.red)
-                Text(model.errorMessage ?? model.statusMessage)
-                    .font(.caption).foregroundStyle(model.errorMessage == nil ? Color.secondary : Color.red).lineLimit(1)
-                Spacer(minLength: 0)
-                if model.isProjectDirty { Text("Unsaved").font(.caption).foregroundStyle(.secondary) }
             }
-            .padding(.horizontal, 14).frame(height: 46).background(.bar)
+            .padding(.horizontal, 14).padding(.vertical, 7).background(.bar)
         }
     }
 
@@ -828,44 +1129,619 @@ struct ContentView: View {
 }
 
 private struct LibraryInfoView: View {
+    @ObservedObject var model: AppModel
     let details: LibraryDetails
+    @Environment(\.dismiss) private var dismiss
+    @State private var metadata: LibraryEntryMetadata
+    @State private var selectedTagIDs: Set<UUID>
+    @State private var selectedCollectionIDs: Set<UUID>
+    @State private var customKey = ""
+    @State private var customValue = ""
+    @State private var newTagName = ""
+
+    init(model: AppModel, details: LibraryDetails) {
+        self.model = model
+        self.details = details
+        _metadata = State(initialValue: details.metadata)
+        _selectedTagIDs = State(initialValue: Set(details.tags.map(\.id)))
+        _selectedCollectionIDs = State(initialValue: Set(details.collections.map(\.id)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(details.name, systemImage: details.isFavorite ? "star.fill" : "waveform")
+                    .font(.title2.bold())
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") {
+                    model.updateLibraryMetadata(id: details.id, metadata: metadata, tagIDs: selectedTagIDs, collectionIDs: selectedCollectionIDs)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    GroupBox("Workflow") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Picker("Status", selection: $metadata.workflowStatus) {
+                                ForEach(LibraryWorkflowStatus.allCases) { Text($0.title).tag($0) }
+                            }
+                            Toggle("Pin this entry", isOn: $metadata.isPinned)
+                            TextEditor(text: $metadata.notes).frame(minHeight: 72)
+                                .overlay(alignment: .topLeading) {
+                                    if metadata.notes.isEmpty { Text("Session notes").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 5).allowsHitTesting(false) }
+                                }
+                                .accessibilityIdentifier("LibraryEntryNotes")
+                        }
+                    }
+                    GroupBox("Collections") {
+                        if model.libraryCollections.isEmpty { Text("Create a collection from the Library sidebar.").foregroundStyle(.secondary) }
+                        else {
+                            ForEach(model.libraryCollections) { collection in
+                                Toggle(collection.name, isOn: selectionBinding(collection.id, in: $selectedCollectionIDs))
+                            }
+                        }
+                    }
+                    GroupBox("Tags") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(model.libraryTags) { tag in
+                                Toggle(tag.name, isOn: selectionBinding(tag.id, in: $selectedTagIDs))
+                            }
+                            HStack {
+                                TextField("New tag", text: $newTagName)
+                                Button("Add Tag") {
+                                    model.createLibraryTag(named: newTagName)
+                                    if let tag = model.libraryTags.first(where: { $0.name.caseInsensitiveCompare(newTagName.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
+                                        selectedTagIDs.insert(tag.id)
+                                    }
+                                    newTagName = ""
+                                }
+                                .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                    }
+                    GroupBox("Custom Metadata") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(metadata.customFields.keys.sorted(), id: \.self) { key in
+                                HStack {
+                                    Text(key).frame(width: 110, alignment: .leading)
+                                    TextField("Value", text: Binding(
+                                        get: { metadata.customFields[key] ?? "" },
+                                        set: { metadata.customFields[key] = $0 }
+                                    ))
+                                    Button(role: .destructive) { metadata.customFields.removeValue(forKey: key) } label: {
+                                        Image(systemName: "minus.circle")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            HStack {
+                                TextField("Field", text: $customKey)
+                                TextField("Value", text: $customValue)
+                                Button("Add") {
+                                    let key = customKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !key.isEmpty { metadata.customFields[key] = customValue }
+                                    customKey = ""; customValue = ""
+                                }
+                                .disabled(customKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                    }
+                    GroupBox("Recording") {
+                        VStack(alignment: .leading, spacing: 5) {
+                            LabeledContent("Source", value: details.sourceFilename)
+                            LabeledContent("Duration", value: TranscriptFormatting.timestamp(details.duration))
+                            LabeledContent("Created", value: details.createdAt.formatted(date: .long, time: .shortened))
+                            LabeledContent("Modified", value: details.updatedAt.formatted(date: .long, time: .shortened))
+                            LabeledContent("Language", value: details.detectedLanguage ?? "Not detected")
+                            LabeledContent("Model", value: details.modelID)
+                            LabeledContent("Speakers", value: details.speakerNames.isEmpty ? "None" : details.speakerNames.joined(separator: ", "))
+                            LabeledContent("Segments", value: "\(details.segmentCount)")
+                            LabeledContent("Audio Format", value: audioFormatLabel)
+                            LabeledContent("Sample Rate", value: details.audioSampleRate.map { "\(Int($0)) Hz" } ?? "Unknown")
+                            LabeledContent("Channels", value: details.audioChannels.map { String($0) } ?? "Unknown")
+                            if let audioURL = details.audioURL {
+                                LabeledContent("Managed Audio", value: audioURL.path)
+                                if let audioSize = details.audioSize {
+                                    LabeledContent("Audio Size", value: ByteCountFormatter.string(fromByteCount: audioSize, countStyle: .file))
+                                }
+                            } else { LabeledContent("Managed Audio", value: "Not available") }
+                            LabeledContent("Other entries using this audio", value: "\(details.sharedAudioEntryCount)")
+                            if !details.sharedAudioEntryNames.isEmpty {
+                                LabeledContent("Shared With") {
+                                    Text(details.sharedAudioEntryNames.joined(separator: ", "))
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            LabeledContent("Favorite", value: details.isFavorite ? "Yes" : "No")
+                            if let lastOpenedAt = metadata.lastOpenedAt {
+                                LabeledContent("Last Opened", value: lastOpenedAt.formatted(date: .long, time: .shortened))
+                            }
+                            if let trashedAt = details.trashedAt {
+                                LabeledContent("Moved to Trash", value: trashedAt.formatted(date: .long, time: .shortened))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 580, height: 680)
+        .accessibilityIdentifier("LibraryInfoSheet")
+    }
+
+    private func selectionBinding(_ id: UUID, in selection: Binding<Set<UUID>>) -> Binding<Bool> {
+        Binding(get: { selection.wrappedValue.contains(id) }, set: { isSelected in
+            if isSelected { selection.wrappedValue.insert(id) } else { selection.wrappedValue.remove(id) }
+        })
+    }
+
+    private var audioFormatLabel: String {
+        let value = [details.audioCodec, details.audioBitDepth.map { "\($0)-bit" }].compactMap { $0 }.joined(separator: " · ")
+        return value.isEmpty ? "Unknown" : value
+    }
+}
+
+private struct LibraryOrganizerView: View {
+    @ObservedObject var model: AppModel
+    let ids: [UUID]
+    @Environment(\.dismiss) private var dismiss
+    @State private var collectionIDs: Set<UUID>
+    @State private var tagIDs: Set<UUID>
+    @State private var workflowStatus: LibraryWorkflowStatus = .inProgress
+    @State private var applyStatus = false
+    @State private var pinAction = "unchanged"
+    @State private var renameTemplate = ""
+    @State private var newCollectionName = ""
+    @State private var newTagName = ""
+    @State private var applyCustomField = false
+    @State private var customFieldKey = ""
+    @State private var customFieldValue = ""
+
+    init(model: AppModel, ids: [UUID]) {
+        self.model = model
+        self.ids = ids
+        let summaries = ids.compactMap { id in model.library.first(where: { $0.id == id }) }
+        let commonCollections = summaries.dropFirst().reduce(Set(summaries.first?.collectionNames ?? [])) { $0.intersection($1.collectionNames) }
+        let commonTags = summaries.dropFirst().reduce(Set(summaries.first?.tags ?? [])) { $0.intersection($1.tags) }
+        _collectionIDs = State(initialValue: Set(model.libraryCollections.filter { commonCollections.contains($0.name) }.map(\.id)))
+        _tagIDs = State(initialValue: Set(model.libraryTags.filter { commonTags.contains($0.name) }.map(\.id)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(ids.isEmpty ? "Manage Collections & Tags" : "Organize \(ids.count) \(ids.count == 1 ? "Entry" : "Entries")")
+                .font(.title2.bold())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    GroupBox("Collections") {
+                        VStack(alignment: .leading) {
+                            ForEach(model.libraryCollections) { collection in
+                                HStack {
+                                    if ids.isEmpty { Text(collection.name); Spacer() }
+                                    else { Toggle(collection.name, isOn: selectionBinding(collection.id, selection: $collectionIDs)) }
+                                    Menu {
+                                        Button("Rename…") { promptForRename(collection.name) { model.renameLibraryCollection(collection.id, to: $0) } }
+                                        Button("Delete Collection…", role: .destructive) {
+                                            confirmDelete("Delete Collection?", message: "Entries will remain in the Library, but this collection will be removed from them.") {
+                                                model.deleteLibraryCollection(collection.id)
+                                            }
+                                        }
+                                    } label: { Image(systemName: "ellipsis.circle") }
+                                    .menuStyle(.borderlessButton)
+                                    .accessibilityLabel("Manage collection \(collection.name)")
+                                }
+                            }
+                            HStack {
+                                TextField("New collection", text: $newCollectionName)
+                                Button("Create") {
+                                    let name = newCollectionName
+                                    model.createLibraryCollection(named: name)
+                                    if let collection = model.libraryCollections.first(where: { $0.name.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
+                                        collectionIDs.insert(collection.id)
+                                    }
+                                    newCollectionName = ""
+                                }
+                                .disabled(newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                    }
+                    GroupBox("Tags") {
+                        VStack(alignment: .leading) {
+                            ForEach(model.libraryTags) { tag in
+                                HStack {
+                                    if ids.isEmpty { Text(tag.name); Spacer() }
+                                    else { Toggle(tag.name, isOn: selectionBinding(tag.id, selection: $tagIDs)) }
+                                    Menu {
+                                        Button("Rename…") { promptForRename(tag.name) { model.renameLibraryTag(tag.id, to: $0) } }
+                                        Button("Delete Tag…", role: .destructive) {
+                                            confirmDelete("Delete Tag?", message: "Entries will remain in the Library, but this tag will be removed from them.") {
+                                                model.deleteLibraryTag(tag.id)
+                                            }
+                                        }
+                                    } label: { Image(systemName: "ellipsis.circle") }
+                                    .menuStyle(.borderlessButton)
+                                    .accessibilityLabel("Manage tag \(tag.name)")
+                                }
+                            }
+                            HStack {
+                                TextField("New tag", text: $newTagName)
+                                Button("Create") {
+                                    let name = newTagName
+                                    model.createLibraryTag(named: name)
+                                    if let tag = model.libraryTags.first(where: { $0.name.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
+                                        tagIDs.insert(tag.id)
+                                    }
+                                    newTagName = ""
+                                }
+                                .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                    }
+                    if !ids.isEmpty {
+                        GroupBox("Workflow") {
+                            VStack(alignment: .leading) {
+                                Toggle("Set status", isOn: $applyStatus)
+                                Picker("Status", selection: $workflowStatus) {
+                                    ForEach(LibraryWorkflowStatus.allCases) { Text($0.title).tag($0) }
+                                }
+                                .disabled(!applyStatus)
+                                Picker("Pinning", selection: $pinAction) {
+                                    Text("Leave unchanged").tag("unchanged")
+                                    Text("Pin entries").tag("pin")
+                                    Text("Unpin entries").tag("unpin")
+                                }
+                            }
+                        }
+                        GroupBox("Custom Metadata") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Toggle("Apply a custom field to every selected entry", isOn: $applyCustomField)
+                                TextField("Field name", text: $customFieldKey)
+                                    .disabled(!applyCustomField)
+                                TextField("Value (leave blank to remove)", text: $customFieldValue)
+                                    .disabled(!applyCustomField || customFieldKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        GroupBox("Batch Rename") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                TextField("Example: {name} — Take {index}", text: $renameTemplate)
+                                Text("Tokens: {name}, {index}, {date}. Leave blank to keep current names.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button(ids.isEmpty ? "Done" : "Cancel") { dismiss() }
+                Button("Apply to Selection") {
+                    model.applyLibraryOrganization(
+                        ids: ids, collectionIDs: collectionIDs, tagIDs: tagIDs,
+                        workflowStatus: applyStatus ? workflowStatus : nil,
+                        pinned: pinAction == "pin" ? true : pinAction == "unpin" ? false : nil,
+                        renameTemplate: renameTemplate,
+                        customFieldKey: applyCustomField ? customFieldKey : nil,
+                        customFieldValue: applyCustomField ? customFieldValue : nil
+                    )
+                    dismiss()
+                }
+                .disabled(ids.isEmpty)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("ApplyLibraryOrganization")
+            }
+        }
+        .padding(20)
+        .frame(width: 520, height: 650)
+        .accessibilityIdentifier("LibraryOrganizerSheet")
+    }
+
+    private func selectionBinding(_ id: UUID, selection: Binding<Set<UUID>>) -> Binding<Bool> {
+        Binding(get: { selection.wrappedValue.contains(id) }, set: { isSelected in
+            if isSelected { selection.wrappedValue.insert(id) } else { selection.wrappedValue.remove(id) }
+        })
+    }
+
+    private func promptForRename(_ currentName: String, completion: (String) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Rename Library Label"
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = currentName
+        alert.accessoryView = field
+        if alert.runModal() == .alertFirstButtonReturn { completion(field.stringValue) }
+    }
+
+    private func confirmDelete(_ title: String, message: String, completion: () -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { completion() }
+    }
+}
+
+private struct LibraryFilterPopover: View {
+    @ObservedObject var model: AppModel
+    let onSave: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Library Filters").font(.headline)
+            Picker("Workflow", selection: Binding(get: { model.libraryWorkflowFilter }, set: { model.libraryWorkflowFilter = $0 })) {
+                Text("Any Status").tag(Optional<LibraryWorkflowStatus>.none)
+                ForEach(LibraryWorkflowStatus.allCases) { Text($0.title).tag(Optional($0)) }
+            }
+            TextField("Language", text: $model.libraryLanguageFilter)
+            Picker("Tag", selection: $model.libraryTagFilter) {
+                Text("Any Tag").tag(Optional<UUID>.none)
+                ForEach(model.libraryTags) { tag in Text(tag.name).tag(Optional(tag.id)) }
+            }
+            .accessibilityIdentifier("LibraryTagFilter")
+            HStack {
+                TextField("Min seconds", text: $model.libraryMinimumDuration)
+                TextField("Max seconds", text: $model.libraryMaximumDuration)
+            }
+            Picker("Managed Audio", selection: Binding(get: {
+                model.libraryAudioAvailabilityFilter.map { $0 ? "available" : "missing" } ?? "any"
+            }, set: { value in
+                model.libraryAudioAvailabilityFilter = value == "available" ? true : value == "missing" ? false : nil
+            })) {
+                Text("Any").tag("any")
+                Text("Linked").tag("available")
+                Text("No Link").tag("missing")
+            }
+            HStack {
+                Button("Clear") {
+                    model.libraryWorkflowFilter = nil
+                    model.libraryTagFilter = nil
+                    model.libraryLanguageFilter = ""
+                    model.libraryMinimumDuration = ""
+                    model.libraryMaximumDuration = ""
+                    model.libraryAudioAvailabilityFilter = nil
+                    model.selectedLibraryCollectionID = nil
+                    model.selectedLibrarySavedSearchID = nil
+                    model.libraryFilterText = ""
+                    model.searchText = ""
+                    model.speakerSearch = ""
+                }
+                Spacer()
+                Button("Save Smart Collection…", action: onSave)
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+}
+
+private struct LibraryStorageView: View {
+    @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label(details.name, systemImage: details.isFavorite ? "star.fill" : "waveform")
-                    .font(.title2.bold())
+                Text("Library Storage & Backup").font(.title2.bold())
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Form {
-                LabeledContent("Source", value: details.sourceFilename)
-                LabeledContent("Duration", value: TranscriptFormatting.timestamp(details.duration))
-                LabeledContent("Created", value: details.createdAt.formatted(date: .long, time: .shortened))
-                LabeledContent("Modified", value: details.updatedAt.formatted(date: .long, time: .shortened))
-                LabeledContent("Language", value: details.detectedLanguage ?? "Not detected")
-                LabeledContent("Model", value: details.modelID)
-                LabeledContent("Speakers", value: details.speakerNames.isEmpty ? "None" : details.speakerNames.joined(separator: ", "))
-                LabeledContent("Segments", value: "\(details.segmentCount)")
-                LabeledContent("Favorite", value: details.isFavorite ? "Yes" : "No")
-                if let trashedAt = details.trashedAt {
-                    LabeledContent("Moved to Trash", value: trashedAt.formatted(date: .long, time: .shortened))
+            if let summary = model.libraryStorageSummary {
+                Form {
+                    LabeledContent("Entries", value: "\(summary.entryCount)")
+                    LabeledContent("In Trash", value: "\(summary.trashedEntryCount)")
+                    LabeledContent("Managed Audio", value: ByteCountFormatter.string(fromByteCount: summary.managedAudioBytes, countStyle: .file))
+                    LabeledContent("Audio Assets", value: "\(summary.assetCount)")
+                    LabeledContent("Assets Shared by Entries", value: "\(summary.sharedAssetCount)")
+                    LabeledContent("Missing Audio", value: "\(summary.missingAssetCount)")
+                    LabeledContent("Unreferenced Files", value: "\(summary.orphanedAssetCount)")
                 }
-                if let audioURL = details.audioURL {
-                    LabeledContent("Managed Audio", value: audioURL.path)
-                    if let audioSize = details.audioSize {
-                        LabeledContent("Audio Size", value: ByteCountFormatter.string(fromByteCount: audioSize, countStyle: .file))
-                    }
+                .formStyle(.grouped)
+            } else { ProgressView("Checking Library storage…") }
+            GroupBox("Export Presets") {
+                if model.libraryExportPresets.isEmpty {
+                    Text("No saved export presets.").foregroundStyle(.secondary)
                 } else {
-                    LabeledContent("Managed Audio", value: "Not available")
+                    ForEach(model.libraryExportPresets) { preset in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(preset.name)
+                                Text("\(preset.format.rawValue.uppercased()) · \(preset.filenameTemplate)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) { model.deleteLibraryExportPreset(preset.id) } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete export preset \(preset.name)")
+                        }
+                    }
                 }
             }
-            .formStyle(.grouped)
+            HStack {
+                Button("Refresh") { model.refreshLibraryStorage() }
+                Button("Remove Unreferenced Audio…") { model.cleanupOrphanedLibraryAudio() }
+                    .disabled((model.libraryStorageSummary?.orphanedAssetCount ?? 0) == 0 || !model.canManageLibraryStorage)
+                Spacer()
+                Button("Restore Backup…") { model.restoreLibraryBackup() }
+                    .disabled(!model.canManageLibraryStorage)
+                Button("Create Backup…") { model.backupLibrary() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canManageLibraryStorage)
+            }
+            if model.isLibraryOperationInProgress {
+                ProgressView(value: model.libraryOperationProgress)
+                    .accessibilityLabel("Library operation progress")
+            }
+            Text(model.statusMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text("Backups include the Library database, organization metadata, and managed audio. Restore adds independent copies and leaves current entries untouched.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
-        .frame(width: 540)
-        .accessibilityIdentifier("LibraryInfoSheet")
+        .frame(width: 620, height: 620)
+        .accessibilityIdentifier("LibraryStorageSheet")
+    }
+}
+
+private struct TranscriptFilterPresetSheet: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save Filter Preset").font(.title2.bold())
+            Text("Save the current filters, search text scope, and sort order for reuse.")
+                .foregroundStyle(.secondary)
+            TextField("Preset name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 420)
+    }
+
+    private func save() {
+        if model.saveTranscriptFilterPreset(named: name) { dismiss() }
+    }
+}
+
+private struct TranscriptRangeFilterPopover: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var rangeStart = ""
+    @State private var rangeEnd = ""
+    @State private var minimumDuration = ""
+    @State private var maximumDuration = ""
+
+    init(model: AppModel) {
+        self.model = model
+        let filter = model.transcriptFilterState
+        _rangeStart = State(initialValue: Self.numberString(filter.timeRange?.start))
+        _rangeEnd = State(initialValue: Self.numberString(filter.timeRange?.end))
+        _minimumDuration = State(initialValue: Self.numberString(filter.minimumDuration))
+        _maximumDuration = State(initialValue: Self.numberString(filter.maximumDuration))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Time and Duration").font(.headline)
+            Text("Times use seconds. Segments that overlap the interval are included.")
+                .font(.caption).foregroundStyle(.secondary)
+            Group {
+                TextField("From (seconds)", text: $rangeStart)
+                    .accessibilityIdentifier("FilterTimeRangeStart")
+                TextField("To (seconds)", text: $rangeEnd)
+                    .accessibilityIdentifier("FilterTimeRangeEnd")
+            }
+            .textFieldStyle(.roundedBorder)
+            Divider()
+            Text("Segment duration").font(.subheadline.weight(.medium))
+            HStack {
+                TextField("Minimum seconds", text: $minimumDuration)
+                    .accessibilityIdentifier("FilterMinimumDuration")
+                TextField("Maximum seconds", text: $maximumDuration)
+                    .accessibilityIdentifier("FilterMaximumDuration")
+            }
+            .textFieldStyle(.roundedBorder)
+            if let validationMessage {
+                Text(validationMessage)
+                    .font(.caption).foregroundStyle(.red)
+                    .accessibilityIdentifier("FilterRangeValidation")
+            }
+            HStack {
+                Button("Clear") {
+                    model.setTranscriptRangeAndDurationFilters(timeRange: nil, minimumDuration: nil, maximumDuration: nil)
+                    dismiss()
+                }
+                .disabled(rangeStart.isEmpty && rangeEnd.isEmpty && minimumDuration.isEmpty && maximumDuration.isEmpty)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Apply", action: apply)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!isValid)
+                    .accessibilityIdentifier("ApplyTimeDurationFilter")
+            }
+        }
+        .onAppear(perform: reloadFilterDrafts)
+        .padding(4)
+    }
+
+    private var parsedRange: TranscriptTimeRange? {
+        if rangeStart.isEmpty && rangeEnd.isEmpty { return nil }
+        guard let start = Double(rangeStart), let end = Double(rangeEnd),
+              let duration = model.currentDocument?.duration else { return nil }
+        return try? TranscriptTimeRange(start: start, end: end).validated(duration: duration)
+    }
+
+    private var parsedMinimumDuration: Double? {
+        guard !minimumDuration.isEmpty else { return nil }
+        guard let value = Double(minimumDuration), value.isFinite, value >= 0 else { return nil }
+        return value
+    }
+
+    private var parsedMaximumDuration: Double? {
+        guard !maximumDuration.isEmpty else { return nil }
+        guard let value = Double(maximumDuration), value.isFinite, value >= 0 else { return nil }
+        return value
+    }
+
+    private var isValid: Bool {
+        let hasRange = !rangeStart.isEmpty || !rangeEnd.isEmpty
+        let hasMinimum = !minimumDuration.isEmpty
+        let hasMaximum = !maximumDuration.isEmpty
+        guard !hasRange || parsedRange != nil,
+              !hasMinimum || parsedMinimumDuration != nil,
+              !hasMaximum || parsedMaximumDuration != nil else { return false }
+        if let minimum = parsedMinimumDuration, let maximum = parsedMaximumDuration, minimum > maximum { return false }
+        return true
+    }
+
+    private var validationMessage: String? {
+        guard !isValid else { return nil }
+        if (!rangeStart.isEmpty || !rangeEnd.isEmpty) && parsedRange == nil {
+            return "Enter a valid start and end within the recording duration."
+        }
+        if (!minimumDuration.isEmpty && parsedMinimumDuration == nil) || (!maximumDuration.isEmpty && parsedMaximumDuration == nil) {
+            return "Durations must be finite numbers greater than or equal to zero."
+        }
+        return "The minimum duration must not exceed the maximum."
+    }
+
+    private func apply() {
+        guard isValid else { return }
+        model.setTranscriptRangeAndDurationFilters(
+            timeRange: parsedRange,
+            minimumDuration: parsedMinimumDuration,
+            maximumDuration: parsedMaximumDuration
+        )
+        dismiss()
+    }
+
+    private func reloadFilterDrafts() {
+        let filter = model.transcriptFilterState
+        rangeStart = Self.numberString(filter.timeRange?.start)
+        rangeEnd = Self.numberString(filter.timeRange?.end)
+        minimumDuration = Self.numberString(filter.minimumDuration)
+        maximumDuration = Self.numberString(filter.maximumDuration)
+    }
+
+    private static func numberString(_ value: Double?) -> String {
+        guard let value else { return "" }
+        return String(value)
     }
 }
 
@@ -955,7 +1831,9 @@ private struct StudioRangePanel: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Selected range").font(.headline)
-                    Text("Drag either handle to choose what will be transcribed.").font(.caption).foregroundStyle(.secondary)
+                    Text("Adjust the range for playback and editing. Transcription uses the full recording.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("RangeTranscriptionHint")
                 }
                 Spacer()
             }
@@ -986,7 +1864,7 @@ private struct StudioRangePanel: View {
             Text(label.uppercased()).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
             TextField("HH:MM:SS.mmm", text: text)
                 .textFieldStyle(.plain).font(.callout.monospacedDigit().weight(.medium))
-                .frame(width: 98).focused($focusedField, equals: field)
+                .frame(width: 126).focused($focusedField, equals: field)
                 .onSubmit { commit(text.wrappedValue, to: value, limit: field == .start ? 0...max(0, end - 0.001) : min(duration, start + 0.001)...duration) }
                 .accessibilityLabel("\(label) time")
         }
@@ -1075,7 +1953,7 @@ private struct DualHandleRangeSlider: View {
                     width: barWidth,
                     height: height
                 )
-                context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(.teal.opacity(0.58)))
+                context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(Color.accentColor.opacity(0.62)))
             }
         }
         .frame(width: width, height: 28)

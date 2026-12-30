@@ -74,6 +74,23 @@ struct TranscriptQueryTests {
         #expect(emoji.matches.first?.length == 2)
     }
 
+    @Test("search can target original, displayed, or both text versions")
+    func searchTextScopes() throws {
+        let segment = TranscriptSegment(start: 0, end: 1, rawText: "original wording", editedText: "reviewed wording")
+        let document = makeDocument(segments: [segment])
+
+        let displayed = try evaluate(document, query: "reviewed", options: .init(textScope: .displayed))
+        #expect(displayed.visibleSegments.count == 1)
+        #expect(displayed.matches.map(\.source) == [.displayed])
+
+        let original = try evaluate(document, query: "original", options: .init(textScope: .original))
+        #expect(original.visibleSegments.count == 1)
+        #expect(original.matches.map(\.source) == [.original])
+
+        let both = try evaluate(document, query: "wording", options: .init(textScope: .both))
+        #expect(both.matches.map(\.source) == [.displayed, .original])
+    }
+
     @Test("malformed searches report precise parser errors")
     func parserErrors() {
         let document = makeDocument(texts: ["anything"])
@@ -110,6 +127,44 @@ struct TranscriptQueryTests {
         #expect(try evaluate(document, filter: filter, selectedRange: nil).visibleSegments.isEmpty)
     }
 
+    @Test("time, duration, speaker exclusion, and review-state filters combine")
+    func reviewAndTimeFiltering() throws {
+        let ada = TranscriptSpeaker(name: "Ada")
+        let grace = TranscriptSpeaker(name: "Grace")
+        let segments = [
+            TranscriptSegment(
+                start: 0, end: 2, speakerID: ada.id, rawText: "raw first", editedText: "edited first",
+                words: [TranscriptWord(start: 0, end: 0.5, rawText: "raw"), TranscriptWord(rawText: "first", isFiller: true)],
+                fillersHidden: true
+            ),
+            TranscriptSegment(
+                start: 2, end: 5, speakerID: grace.id, rawText: "second",
+                words: [TranscriptWord(start: 2, end: 5, rawText: "second")], isFavorite: true
+            ),
+            TranscriptSegment(start: 5, end: 9, speakerID: ada.id, rawText: "third", timingIsApproximate: true)
+        ]
+        let document = makeDocument(speakers: [ada, grace], segments: segments)
+
+        let bounded = try evaluate(document, filter: .init(
+            excludedSpeakerIDs: [grace.id], timeRange: .init(start: 1, end: 3),
+            minimumDuration: 1, maximumDuration: 2
+        ))
+        #expect(bounded.visibleSegments.map(\.displayText) == ["edited first"])
+
+        let reviewNeeded = try evaluate(document, filter: .init(
+            textEditStatus: .edited, hiddenFillersOnly: true, missingWordTimingOnly: true
+        ))
+        #expect(reviewNeeded.visibleSegments.map(\.displayText) == ["edited first"])
+
+        let missingTiming = try evaluate(document, filter: .init(missingWordTimingOnly: true))
+        #expect(missingTiming.visibleSegments.map(\.displayText) == ["edited first", "third"])
+
+        let facetCounts = try evaluate(document, query: "second", filter: .init(favoritesOnly: true)).filterCounts
+        #expect(facetCounts.queryMatchedSegments == 1)
+        #expect(facetCounts.favorites == 1)
+        #expect(facetCounts.speakers[grace.id] == 1)
+    }
+
     @Test("sort is stable, presentation-only, and keeps unassigned speakers last")
     func sorting() throws {
         let ada = TranscriptSpeaker(name: "Ada")
@@ -134,13 +189,35 @@ struct TranscriptQueryTests {
     func codableState() throws {
         let speakerID = UUID()
         let values: [Data] = [
-            try JSONEncoder().encode(TranscriptQueryOptions(caseSensitive: true, wholeWord: true)),
-            try JSONEncoder().encode(TranscriptFilterState(speakerIDs: [speakerID], includesUnassignedSpeaker: true)),
+            try JSONEncoder().encode(TranscriptQueryOptions(caseSensitive: true, wholeWord: true, textScope: .both)),
+            try JSONEncoder().encode(TranscriptFilterState(
+                speakerIDs: [speakerID], excludedSpeakerIDs: [UUID()], includesUnassignedSpeaker: true,
+                timeRange: .init(start: 1, end: 3), minimumDuration: 0.5, maximumDuration: 2,
+                textEditStatus: .edited, hiddenFillersOnly: true, missingWordTimingOnly: true
+            )),
             try JSONEncoder().encode(TranscriptSortDescriptor(field: .duration, ascending: false)),
-            try JSONEncoder().encode(TranscriptSearchMatch(segmentID: speakerID, location: 4, length: 2))
+            try JSONEncoder().encode(TranscriptSearchMatch(segmentID: speakerID, location: 4, length: 2, source: .original)),
+            try JSONEncoder().encode(TranscriptFilterPreset(
+                name: "Review", filterState: .init(missingWordTimingOnly: true),
+                searchOptions: .init(textScope: .original), sortDescriptor: .init()
+            ))
         ]
         #expect(values.allSatisfy { !$0.isEmpty })
         #expect(TranscriptFilterState().status == .all)
+    }
+
+    @Test("older search and filter settings decode with new options defaulted")
+    func olderSearchSettingsDecode() throws {
+        let options = try JSONDecoder().decode(TranscriptQueryOptions.self, from: Data(#"{"caseSensitive":true,"wholeWord":true}"#.utf8))
+        #expect(options.caseSensitive)
+        #expect(options.wholeWord)
+        #expect(options.textScope == .displayed)
+
+        let filter = try JSONDecoder().decode(TranscriptFilterState.self, from: Data(#"{"favoritesOnly":true,"status":"active"}"#.utf8))
+        #expect(filter.favoritesOnly)
+        #expect(filter.status == .active)
+        #expect(filter.excludedSpeakerIDs.isEmpty)
+        #expect(filter.textEditStatus == .all)
     }
 
     private func evaluate(

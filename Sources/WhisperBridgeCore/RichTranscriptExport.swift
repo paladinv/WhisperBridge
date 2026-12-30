@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import ZIPFoundation
 
-public enum RichTranscriptExportFormat: String, CaseIterable, Sendable {
+public enum RichTranscriptExportFormat: String, CaseIterable, Codable, Sendable {
     case txt, md, html, json, csv, xlsx, docx, pdf, srt, vtt, tst
 }
 

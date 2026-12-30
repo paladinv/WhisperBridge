@@ -30,7 +30,8 @@
     "sampleWidthBytes": 2,
     "silenceSeconds": 0.35,
     "alternatingRepetitions": 4,
-    "output": ".build-artifacts/fixtures/common-voice-two-speaker.wav"
+    "output": ".build-artifacts/fixtures/common-voice-two-speaker.wav",
+    "referenceOutput": ".build-artifacts/fixtures/common-voice-two-speaker.reference.json"
   },
   "notes": "The generated WAV alternates two anonymous Common Voice contributors. It is for diarization performance testing only and must not be used for speaker identity recognition. Source audio and the generated WAV remain untracked under .build-artifacts."
 }

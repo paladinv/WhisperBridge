@@ -10,6 +10,7 @@ public enum TranscriptEditing {
     public static func assignSpeaker(_ speakerID: UUID?, to segmentIDs: Set<UUID>, in document: inout TranscriptDocument) {
         for index in document.segments.indices where segmentIDs.contains(document.segments[index].id) {
             document.segments[index].speakerID = speakerID
+            document.segments[index].speakerAssignmentConfidence = nil
         }
         document.updatedAt = Date()
     }
@@ -51,8 +52,8 @@ public enum TranscriptEditing {
         let fallbackCut = max(1, min(max(1, fallbackWords.count - 1), Int((time - original.start) / (original.end - original.start) * Double(fallbackWords.count))))
         let leftText = leftWords.isEmpty ? fallbackWords[..<fallbackCut].joined(separator: " ") : leftWords.map(\.rawText).joined()
         let rightText = rightWords.isEmpty ? fallbackWords[fallbackCut...].joined(separator: " ") : rightWords.map(\.rawText).joined()
-        let left = TranscriptSegment(start: original.start, end: time, speakerID: original.speakerID, rawText: leftText, words: leftWords, fillersHidden: original.fillersHidden, timingIsApproximate: leftWords.isEmpty)
-        let right = TranscriptSegment(start: time, end: original.end, speakerID: original.speakerID, rawText: rightText, words: rightWords, fillersHidden: original.fillersHidden, timingIsApproximate: rightWords.isEmpty)
+        let left = TranscriptSegment(start: original.start, end: time, speakerID: original.speakerID, rawText: leftText, words: leftWords, fillersHidden: original.fillersHidden, timingIsApproximate: leftWords.isEmpty, speakerAssignmentConfidence: original.speakerAssignmentConfidence, transcriptionNeedsReview: original.transcriptionNeedsReview)
+        let right = TranscriptSegment(start: time, end: original.end, speakerID: original.speakerID, rawText: rightText, words: rightWords, fillersHidden: original.fillersHidden, timingIsApproximate: rightWords.isEmpty, speakerAssignmentConfidence: original.speakerAssignmentConfidence, transcriptionNeedsReview: original.transcriptionNeedsReview)
         document.segments.insert(contentsOf: [left, right], at: index)
         document.updatedAt = Date()
     }
@@ -71,7 +72,9 @@ public enum TranscriptEditing {
             words: selected.flatMap(\.words), isDeleted: selected.allSatisfy(\.isDeleted),
             fillersHidden: selected.allSatisfy(\.fillersHidden),
             hasOverlappingSpeech: selected.contains(where: \.hasOverlappingSpeech),
-            timingIsApproximate: selected.contains(where: \.timingIsApproximate)
+            timingIsApproximate: selected.contains(where: \.timingIsApproximate),
+            speakerAssignmentConfidence: selected.compactMap(\.speakerAssignmentConfidence).min(),
+            transcriptionNeedsReview: selected.contains(where: \.transcriptionNeedsReview)
         )
         let insertion = document.segments.firstIndex { segmentIDs.contains($0.id) } ?? 0
         document.segments.removeAll { segmentIDs.contains($0.id) }

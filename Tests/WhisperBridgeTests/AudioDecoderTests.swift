@@ -30,6 +30,23 @@ final class AudioDecoderTests: XCTestCase {
         XCTAssertLessThan(samples.count, 16_000)
     }
 
+    func testPreservesSelectableStereoChannelsForSpeakerSeparation() async throws {
+        let url = Self.artifactRoot.appending(path: "decoder-stereo-tone.wav")
+        try FileManager.default.createDirectory(at: Self.artifactRoot, withIntermediateDirectories: true)
+        try Self.writeStereoTone(to: url, seconds: 1)
+
+        let decoder = AudioDecoder()
+        let selection = try await decoder.inspect(url)
+        XCTAssertEqual(selection.channelCount, 2)
+        let left = try await decoder.decode(selection, channel: .left) { _ in }
+        let right = try await decoder.decode(selection, channel: .right) { _ in }
+
+        XCTAssertEqual(left.count, 16_000, accuracy: 100)
+        XCTAssertEqual(right.count, 16_000, accuracy: 100)
+        XCTAssertEqual(left.map { abs($0) }.max() ?? 0, 0.2, accuracy: 0.02)
+        XCTAssertEqual(right.map { abs($0) }.max() ?? 0, 0.6, accuracy: 0.03)
+    }
+
     func testBuildsFixedSizeWaveformFromAudioSamples() async throws {
         let url = Self.artifactRoot.appending(path: "decoder-waveform-tone.wav")
         try FileManager.default.createDirectory(at: Self.artifactRoot, withIntermediateDirectories: true)
@@ -70,6 +87,22 @@ final class AudioDecoderTests: XCTestCase {
         }
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         try file.write(from: buffer)
+    }
+
+    private static func writeStereoTone(to url: URL, seconds: Double) throws {
+        let sampleRate = 16_000.0
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false)!
+        let frameCount = AVAudioFrameCount(sampleRate * seconds)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
+        buffer.frameLength = frameCount
+        let left = buffer.floatChannelData![0]
+        let right = buffer.floatChannelData![1]
+        for frame in 0..<Int(frameCount) {
+            let phase = 2.0 * Double.pi * 440.0 * Double(frame) / sampleRate
+            left[frame] = Float(0.2 * sin(phase))
+            right[frame] = Float(0.6 * sin(phase))
+        }
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
     }
 
     static let artifactRoot: URL = {

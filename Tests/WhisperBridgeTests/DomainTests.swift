@@ -86,6 +86,88 @@ final class DomainTests: XCTestCase {
     }
 
     @MainActor
+    func testUndoHistoryCoalescesPersistentPayloadFromFirstBeforeToLatestAfter() async throws {
+        let history = StudioUndoHistory(maximumEntries: 10, maximumCost: 1_024)
+        var value = "original"
+        let merge: @MainActor (Data, Data) -> Data? = { first, latest in
+            let firstParts = String(decoding: first, as: UTF8.self).split(separator: "|", omittingEmptySubsequences: false)
+            let latestParts = String(decoding: latest, as: UTF8.self).split(separator: "|", omittingEmptySubsequences: false)
+            guard let before = firstParts.first, let after = latestParts.last else { return nil }
+            return Data("\(before)|\(after)".utf8)
+        }
+        history.register(.init(name: "Edit Transcript", cost: 10, coalescingKey: "field",
+                               persistentPayload: Data("original|a".utf8), mergePersistentPayload: merge,
+                               undo: { value = "original" }, redo: { value = "a" }))
+        value = "a"
+        history.register(.init(name: "Edit Transcript", cost: 12, coalescingKey: "field",
+                               persistentPayload: Data("a|alpha".utf8), mergePersistentPayload: merge,
+                               undo: { value = "a" }, redo: { value = "alpha" }))
+        value = "alpha"
+
+        XCTAssertEqual(history.undoEntries.count, 1)
+        XCTAssertEqual(history.undoEntries[0].persistentPayload, Data("original|alpha".utf8))
+        try await history.undo()
+        XCTAssertEqual(value, "original")
+        try await history.redo()
+        XCTAssertEqual(value, "alpha")
+    }
+
+    @MainActor
+    func testUndoTransactionGroupsActionsAndSerializesOperationsInOrder() async throws {
+        let history = StudioUndoHistory()
+        let documentID = UUID()
+        var value = 0
+        let transaction = history.beginTransaction(name: "Edit and Relink", scope: .document(documentID))
+        value = 1
+        history.register(.init(scope: .document(documentID), affectedIDs: [documentID],
+                               name: "Edit Transcript", cost: 10,
+                               persistentPayload: try payloadArchive("edit"),
+                               undo: { value = 0 }, redo: { value = 1 }))
+        value = 2
+        history.register(.init(scope: .document(documentID), affectedIDs: [documentID],
+                               name: "Relink Audio", cost: 12,
+                               persistentPayload: try payloadArchive("audio"),
+                               undo: { value = 1 }, redo: { value = 2 }))
+        try history.commitTransaction(transaction)
+
+        XCTAssertEqual(history.undoEntries.count, 1)
+        XCTAssertEqual(history.undoName, "Edit and Relink")
+        XCTAssertEqual(history.undoScope, .document(documentID))
+        let saved = try XCTUnwrap(history.persistentStateSnapshot()?.undo.first)
+        let archive = try JSONDecoder().decode(StudioUndoPayloadArchive.self, from: saved.payload)
+        XCTAssertEqual(archive.operations, [Data("edit".utf8), Data("audio".utf8)])
+
+        try await history.undo()
+        XCTAssertEqual(value, 0)
+        try await history.redo()
+        XCTAssertEqual(value, 2)
+    }
+
+    @MainActor
+    func testUndoTransactionRestoresStateWhenUndoStepFails() async throws {
+        enum FixtureError: Error { case failed }
+        let history = StudioUndoHistory()
+        var value = 2
+        let transaction = history.beginTransaction(name: "Grouped Edit")
+        history.register(.init(name: "First", cost: 1, coalescingKey: nil,
+                               undo: { value = 0 }, redo: { value = 1 }))
+        history.register(.init(name: "Failing Step", cost: 1, coalescingKey: nil,
+                               undo: { throw FixtureError.failed }, redo: {}))
+        history.register(.init(name: "Last", cost: 1, coalescingKey: nil,
+                               undo: { value = 1 }, redo: { value = 2 }))
+        try history.commitTransaction(transaction)
+
+        do {
+            try await history.undo()
+            XCTFail("Expected the grouped undo to fail")
+        } catch is FixtureError {
+            XCTAssertEqual(value, 2, "Completed undo steps should be replayed to restore the starting state.")
+            XCTAssertTrue(history.canUndo)
+            XCTAssertFalse(history.canRedo)
+        }
+    }
+
+    @MainActor
     func testUndoHistoryKeepsFailedEntryAndClearsRedoAfterNewWork() async throws {
         enum FixtureError: Error { case failed }
         let history = StudioUndoHistory()
@@ -117,6 +199,69 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(history.undoName, "Edit 5")
     }
 
+    @MainActor
+    func testUndoHistoryBudgetIncludesRedoAndSerializedPayloadBytes() async throws {
+        let history = StudioUndoHistory(maximumEntries: 2, maximumCost: 10)
+        for index in 0..<3 {
+            let payload = Data(repeating: UInt8(index), count: 4)
+            history.register(.init(name: "Edit \(index)", cost: 1, coalescingKey: nil,
+                                   persistentPayload: payload, undo: {}, redo: {}))
+        }
+
+        XCTAssertEqual(history.undoEntries.count, 2)
+        XCTAssertLessThanOrEqual(history.estimatedCost, 10)
+        try await history.undo()
+        try await history.undo()
+        XCTAssertEqual(history.undoEntries.count + history.redoEntries.count, 2)
+        XCTAssertEqual(history.estimatedCost, 8)
+
+        let archive = try XCTUnwrap(history.encodePersistentState())
+        let restoredState = try JSONDecoder().decode(StudioUndoHistory.PersistentState.self, from: archive)
+        XCTAssertEqual(restoredState.redo.count, 2)
+        XCTAssertEqual(restoredState.redo.reduce(0) { $0 + $1.cost }, 8)
+    }
+
+    @MainActor
+    func testUndoHistoryDropsEntriesWithUntrustedOverflowingCosts() {
+        let history = StudioUndoHistory(maximumEntries: 4, maximumCost: 10)
+        let record = StudioUndoHistory.PersistentEntry(name: "Imported", cost: .max, payload: Data([1]))
+        let state = StudioUndoHistory.PersistentState(undo: [record], redo: [record])
+
+        history.restorePersistentState(state) { item in
+            StudioUndoHistory.Entry(name: item.name, cost: item.cost, coalescingKey: nil,
+                                    persistentPayload: item.payload, undo: {}, redo: {})
+        }
+
+        XCTAssertFalse(history.canUndo)
+        XCTAssertFalse(history.canRedo)
+        XCTAssertEqual(history.estimatedCost, 0)
+    }
+
+    @MainActor
+    func testUndoRedoHistoryCanBeSerializedAndRestored() async throws {
+        let history = StudioUndoHistory()
+        var value = "after"
+        let payload = Data("patch".utf8)
+        history.register(.init(name: "Edit Transcript", cost: 12, coalescingKey: nil,
+                               persistentPayload: payload,
+                               undo: { value = "before" }, redo: { value = "after" }))
+        try await history.undo()
+        let archive = try XCTUnwrap(history.encodePersistentState())
+        let decoded = try JSONDecoder().decode(StudioUndoHistory.PersistentState.self, from: archive)
+
+        let restored = StudioUndoHistory()
+        restored.restorePersistentState(decoded) { record in
+            StudioUndoHistory.Entry(name: record.name, cost: record.cost, coalescingKey: nil,
+                                    persistentPayload: record.payload,
+                                    undo: { value = "before" }, redo: { value = "after" })
+        }
+        XCTAssertTrue(restored.canRedo)
+        try await restored.redo()
+        XCTAssertEqual(value, "after")
+        try await restored.undo()
+        XCTAssertEqual(value, "before")
+    }
+
     static let artifactRoot: URL = {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -124,6 +269,10 @@ final class DomainTests: XCTestCase {
             .deletingLastPathComponent()
             .appending(path: ".build-artifacts/test-runtime", directoryHint: .isDirectory)
     }()
+
+    private func payloadArchive(_ operation: String) throws -> Data {
+        try JSONEncoder().encode(StudioUndoPayloadArchive(operations: [Data(operation.utf8)]))
+    }
 }
 
 private extension XCTestCase {

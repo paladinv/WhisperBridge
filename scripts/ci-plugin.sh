@@ -6,7 +6,9 @@ cd "$repo_root"
 
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 artifact_root="$repo_root/.build-artifacts/ci-plugin/$run_id"
-mkdir -p "$artifact_root/tmp" "$artifact_root/npm-cache" "$artifact_root/logs"
+# CI uses a fresh cache by default; set this path to a populated cache for offline local runs.
+npm_cache_path="${WHISPERBRIDGE_NPM_CACHE_PATH:-$artifact_root/npm-cache}"
+mkdir -p "$artifact_root/tmp" "$npm_cache_path" "$artifact_root/logs"
 export TMPDIR="$artifact_root/tmp"
 
 run_logged() {
@@ -18,7 +20,7 @@ run_logged() {
   return "$status"
 }
 
-run_logged install npm ci --prefix plugin --cache "$artifact_root/npm-cache"
+run_logged install npm ci --prefix plugin --cache "$npm_cache_path"
 run_logged build npm --prefix plugin run build
 run_logged tests npm --prefix plugin test
 

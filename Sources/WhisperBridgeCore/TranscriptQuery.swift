@@ -3,11 +3,32 @@ import Foundation
 public struct TranscriptQueryOptions: Codable, Equatable, Sendable {
     public var caseSensitive: Bool
     public var wholeWord: Bool
+    public var textScope: TranscriptSearchTextScope
 
-    public init(caseSensitive: Bool = false, wholeWord: Bool = false) {
+    public init(
+        caseSensitive: Bool = false,
+        wholeWord: Bool = false,
+        textScope: TranscriptSearchTextScope = .displayed
+    ) {
         self.caseSensitive = caseSensitive
         self.wholeWord = wholeWord
+        self.textScope = textScope
     }
+
+    private enum CodingKeys: String, CodingKey { case caseSensitive, wholeWord, textScope }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        caseSensitive = try values.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? false
+        wholeWord = try values.decodeIfPresent(Bool.self, forKey: .wholeWord) ?? false
+        textScope = try values.decodeIfPresent(TranscriptSearchTextScope.self, forKey: .textScope) ?? .displayed
+    }
+}
+
+public enum TranscriptSearchTextScope: String, Codable, CaseIterable, Sendable {
+    case displayed
+    case original
+    case both
 }
 
 public enum TranscriptFilterStatus: String, Codable, CaseIterable, Sendable {
@@ -16,31 +37,116 @@ public enum TranscriptFilterStatus: String, Codable, CaseIterable, Sendable {
     case deleted
 }
 
+public enum TranscriptTextEditStatus: String, Codable, CaseIterable, Sendable {
+    case all
+    case edited
+    case unedited
+}
+
 public struct TranscriptFilterState: Codable, Equatable, Sendable {
     public var speakerIDs: Set<UUID>
+    public var excludedSpeakerIDs: Set<UUID>
     public var includesUnassignedSpeaker: Bool
     public var favoritesOnly: Bool
     public var status: TranscriptFilterStatus
     public var overlappingSpeechOnly: Bool
     public var approximateTimingOnly: Bool
     public var selectedRangeOnly: Bool
+    public var timeRange: TranscriptTimeRange?
+    public var minimumDuration: Double?
+    public var maximumDuration: Double?
+    public var textEditStatus: TranscriptTextEditStatus
+    public var hiddenFillersOnly: Bool
+    public var missingWordTimingOnly: Bool
 
     public init(
         speakerIDs: Set<UUID> = [],
+        excludedSpeakerIDs: Set<UUID> = [],
         includesUnassignedSpeaker: Bool = false,
         favoritesOnly: Bool = false,
         status: TranscriptFilterStatus = .all,
         overlappingSpeechOnly: Bool = false,
         approximateTimingOnly: Bool = false,
-        selectedRangeOnly: Bool = false
+        selectedRangeOnly: Bool = false,
+        timeRange: TranscriptTimeRange? = nil,
+        minimumDuration: Double? = nil,
+        maximumDuration: Double? = nil,
+        textEditStatus: TranscriptTextEditStatus = .all,
+        hiddenFillersOnly: Bool = false,
+        missingWordTimingOnly: Bool = false
     ) {
         self.speakerIDs = speakerIDs
+        self.excludedSpeakerIDs = excludedSpeakerIDs
         self.includesUnassignedSpeaker = includesUnassignedSpeaker
         self.favoritesOnly = favoritesOnly
         self.status = status
         self.overlappingSpeechOnly = overlappingSpeechOnly
         self.approximateTimingOnly = approximateTimingOnly
         self.selectedRangeOnly = selectedRangeOnly
+        self.timeRange = timeRange
+        self.minimumDuration = minimumDuration
+        self.maximumDuration = maximumDuration
+        self.textEditStatus = textEditStatus
+        self.hiddenFillersOnly = hiddenFillersOnly
+        self.missingWordTimingOnly = missingWordTimingOnly
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case speakerIDs, excludedSpeakerIDs, includesUnassignedSpeaker, favoritesOnly, status
+        case overlappingSpeechOnly, approximateTimingOnly, selectedRangeOnly, timeRange
+        case minimumDuration, maximumDuration, textEditStatus, hiddenFillersOnly, missingWordTimingOnly
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        speakerIDs = try values.decodeIfPresent(Set<UUID>.self, forKey: .speakerIDs) ?? []
+        excludedSpeakerIDs = try values.decodeIfPresent(Set<UUID>.self, forKey: .excludedSpeakerIDs) ?? []
+        includesUnassignedSpeaker = try values.decodeIfPresent(Bool.self, forKey: .includesUnassignedSpeaker) ?? false
+        favoritesOnly = try values.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? false
+        status = try values.decodeIfPresent(TranscriptFilterStatus.self, forKey: .status) ?? .all
+        overlappingSpeechOnly = try values.decodeIfPresent(Bool.self, forKey: .overlappingSpeechOnly) ?? false
+        approximateTimingOnly = try values.decodeIfPresent(Bool.self, forKey: .approximateTimingOnly) ?? false
+        selectedRangeOnly = try values.decodeIfPresent(Bool.self, forKey: .selectedRangeOnly) ?? false
+        timeRange = try values.decodeIfPresent(TranscriptTimeRange.self, forKey: .timeRange)
+        minimumDuration = try values.decodeIfPresent(Double.self, forKey: .minimumDuration)
+        maximumDuration = try values.decodeIfPresent(Double.self, forKey: .maximumDuration)
+        textEditStatus = try values.decodeIfPresent(TranscriptTextEditStatus.self, forKey: .textEditStatus) ?? .all
+        hiddenFillersOnly = try values.decodeIfPresent(Bool.self, forKey: .hiddenFillersOnly) ?? false
+        missingWordTimingOnly = try values.decodeIfPresent(Bool.self, forKey: .missingWordTimingOnly) ?? false
+    }
+
+    public func validated(duration: Double? = nil) throws -> Self {
+        if let timeRange { _ = try timeRange.validated(duration: duration) }
+        guard minimumDuration.map({ $0.isFinite && $0 >= 0 }) ?? true,
+              maximumDuration.map({ $0.isFinite && $0 >= 0 }) ?? true else {
+            throw TranscriptCoreError.invalidTimeRange
+        }
+        if let minimumDuration, let maximumDuration, minimumDuration > maximumDuration {
+            throw TranscriptCoreError.invalidTimeRange
+        }
+        return self
+    }
+}
+
+public struct TranscriptFilterPreset: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var filterState: TranscriptFilterState
+    public var searchOptions: TranscriptQueryOptions
+    public var sortDescriptor: TranscriptSortDescriptor
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        filterState: TranscriptFilterState,
+        searchOptions: TranscriptQueryOptions,
+        sortDescriptor: TranscriptSortDescriptor
+    ) {
+        self.id = id
+        self.name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        self.filterState = filterState
+        self.searchOptions = searchOptions
+        self.sortDescriptor = sortDescriptor
     }
 }
 
@@ -67,21 +173,106 @@ public struct TranscriptSearchMatch: Codable, Equatable, Sendable {
     public var segmentID: UUID
     public var location: Int
     public var length: Int
+    public var source: TranscriptSearchTextScope
 
-    public init(segmentID: UUID, location: Int, length: Int) {
+    public init(segmentID: UUID, location: Int, length: Int, source: TranscriptSearchTextScope = .displayed) {
         self.segmentID = segmentID
         self.location = location
         self.length = length
+        self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey { case segmentID, location, length, source }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        segmentID = try values.decode(UUID.self, forKey: .segmentID)
+        location = try values.decode(Int.self, forKey: .location)
+        length = try values.decode(Int.self, forKey: .length)
+        source = try values.decodeIfPresent(TranscriptSearchTextScope.self, forKey: .source) ?? .displayed
+    }
+}
+
+public struct TranscriptFilterCounts: Equatable, Sendable {
+    public var queryMatchedSegments: Int
+    public var activeSegments: Int
+    public var deletedSegments: Int
+    public var favorites: Int
+    public var overlappingSpeech: Int
+    public var approximateTiming: Int
+    public var editedText: Int
+    public var uneditedText: Int
+    public var hiddenFillers: Int
+    public var missingWordTiming: Int
+    public var speakers: [UUID: Int]
+    public var unassignedSpeaker: Int
+
+    public init(
+        queryMatchedSegments: Int = 0,
+        activeSegments: Int = 0,
+        deletedSegments: Int = 0,
+        favorites: Int = 0,
+        overlappingSpeech: Int = 0,
+        approximateTiming: Int = 0,
+        editedText: Int = 0,
+        uneditedText: Int = 0,
+        hiddenFillers: Int = 0,
+        missingWordTiming: Int = 0,
+        speakers: [UUID: Int] = [:],
+        unassignedSpeaker: Int = 0
+    ) {
+        self.queryMatchedSegments = queryMatchedSegments
+        self.activeSegments = activeSegments
+        self.deletedSegments = deletedSegments
+        self.favorites = favorites
+        self.overlappingSpeech = overlappingSpeech
+        self.approximateTiming = approximateTiming
+        self.editedText = editedText
+        self.uneditedText = uneditedText
+        self.hiddenFillers = hiddenFillers
+        self.missingWordTiming = missingWordTiming
+        self.speakers = speakers
+        self.unassignedSpeaker = unassignedSpeaker
+    }
+
+    fileprivate init(segments: [TranscriptSegment]) {
+        queryMatchedSegments = segments.count
+        activeSegments = segments.filter { !$0.isDeleted }.count
+        deletedSegments = segments.count - activeSegments
+        favorites = segments.filter(\.isFavorite).count
+        overlappingSpeech = segments.filter(\.hasOverlappingSpeech).count
+        approximateTiming = segments.filter(\.timingIsApproximate).count
+        editedText = segments.filter { $0.editedText != $0.rawText }.count
+        uneditedText = segments.count - editedText
+        hiddenFillers = segments.filter(\.fillersHidden).count
+        missingWordTiming = segments.filter(Self.hasMissingWordTiming).count
+        speakers = segments.reduce(into: [:]) { counts, segment in
+            if let speakerID = segment.speakerID { counts[speakerID, default: 0] += 1 }
+        }
+        unassignedSpeaker = segments.filter { $0.speakerID == nil }.count
+    }
+
+    fileprivate static func hasMissingWordTiming(_ segment: TranscriptSegment) -> Bool {
+        segment.words.isEmpty || segment.words.contains { word in
+            guard let start = word.start, let end = word.end else { return true }
+            return !start.isFinite || !end.isFinite || start < 0 || end < start
+        }
     }
 }
 
 public struct TranscriptQueryEvaluation: Equatable, Sendable {
     public var visibleSegments: [TranscriptSegment]
     public var matches: [TranscriptSearchMatch]
+    public var filterCounts: TranscriptFilterCounts
 
-    public init(visibleSegments: [TranscriptSegment], matches: [TranscriptSearchMatch]) {
+    public init(
+        visibleSegments: [TranscriptSegment],
+        matches: [TranscriptSearchMatch],
+        filterCounts: TranscriptFilterCounts = .init()
+    ) {
         self.visibleSegments = visibleSegments
         self.matches = matches
+        self.filterCounts = filterCounts
     }
 }
 
@@ -116,36 +307,61 @@ public enum TranscriptQueryEngine {
     ) throws -> TranscriptQueryEvaluation {
         let parsed = try Parser.parse(query)
         let speakerNames = Dictionary(uniqueKeysWithValues: document.speakers.map { ($0.id, $0.name) })
-        var candidates = document.segments.enumerated().filter {
-            includes($0.element, filter: filter, selectedRange: selectedRange)
+        let searched = document.segments.enumerated().compactMap { item -> (item: (offset: Int, element: TranscriptSegment), ranges: [(CharacterRange, TranscriptSearchTextScope)])? in
+            guard !parsed.groups.isEmpty else { return (item, []) }
+            guard let ranges = matchedRanges(parsed, in: item.element, options: options) else { return nil }
+            return (item, ranges)
         }
-
-        var rangesBySegment: [UUID: [CharacterRange]] = [:]
-        if !parsed.groups.isEmpty {
-            candidates = candidates.filter { item in
-                guard let ranges = Matcher.match(parsed, in: item.element.displayText, options: options) else {
-                    return false
-                }
-                rangesBySegment[item.element.id] = ranges
-                return true
-            }
+        let counts = TranscriptFilterCounts(segments: searched.map { $0.item.element })
+        var candidates = searched.filter {
+            includes($0.item.element, filter: filter, selectedRange: selectedRange)
         }
 
         candidates.sort { left, right in
-            ordered(left, before: right, using: sort, speakerNames: speakerNames)
+            ordered(left.item, before: right.item, using: sort, speakerNames: speakerNames)
         }
 
         var matches: [TranscriptSearchMatch] = []
         for item in candidates {
-            for range in rangesBySegment[item.element.id] ?? [] {
+            for (range, source) in item.ranges {
                 matches.append(TranscriptSearchMatch(
-                    segmentID: item.element.id,
+                    segmentID: item.item.element.id,
                     location: range.location,
-                    length: range.length
+                    length: range.length,
+                    source: source
                 ))
             }
         }
-        return TranscriptQueryEvaluation(visibleSegments: candidates.map(\.element), matches: matches)
+        return TranscriptQueryEvaluation(
+            visibleSegments: candidates.map { $0.item.element }, matches: matches,
+            filterCounts: counts
+        )
+    }
+
+    private static func matchedRanges(
+        _ query: ParsedQuery,
+        in segment: TranscriptSegment,
+        options: TranscriptQueryOptions
+    ) -> [(CharacterRange, TranscriptSearchTextScope)]? {
+        let displayed = segment.displayText
+        var result: [(CharacterRange, TranscriptSearchTextScope)] = []
+        switch options.textScope {
+        case .displayed:
+            guard let ranges = Matcher.match(query, in: displayed, options: options) else { return nil }
+            result.append(contentsOf: ranges.map { ($0, .displayed) })
+        case .original:
+            guard let ranges = Matcher.match(query, in: segment.rawText, options: options) else { return nil }
+            result.append(contentsOf: ranges.map { ($0, .original) })
+        case .both:
+            let displayedRanges = Matcher.match(query, in: displayed, options: options)
+            let originalRanges = segment.rawText == displayed
+                ? nil
+                : Matcher.match(query, in: segment.rawText, options: options)
+            guard displayedRanges != nil || originalRanges != nil else { return nil }
+            result.append(contentsOf: (displayedRanges ?? []).map { ($0, .displayed) })
+            result.append(contentsOf: (originalRanges ?? []).map { ($0, .original) })
+        }
+        return result
     }
 
     private static func includes(
@@ -160,6 +376,7 @@ public enum TranscriptQueryEngine {
         default: break
         }
 
+        if let speakerID = segment.speakerID, filter.excludedSpeakerIDs.contains(speakerID) { return false }
         if !filter.speakerIDs.isEmpty || filter.includesUnassignedSpeaker {
             if let speakerID = segment.speakerID {
                 guard filter.speakerIDs.contains(speakerID) else { return false }
@@ -170,6 +387,19 @@ public enum TranscriptQueryEngine {
         if filter.favoritesOnly, !segment.isFavorite { return false }
         if filter.overlappingSpeechOnly, !segment.hasOverlappingSpeech { return false }
         if filter.approximateTimingOnly, !segment.timingIsApproximate { return false }
+        if let timeRange = filter.timeRange,
+           !(segment.start < timeRange.end && segment.end > timeRange.start) { return false }
+        let duration = max(0, segment.end - segment.start)
+        if let minimumDuration = filter.minimumDuration, duration < minimumDuration { return false }
+        if let maximumDuration = filter.maximumDuration, duration > maximumDuration { return false }
+        switch filter.textEditStatus {
+        case .all: break
+        case .edited where segment.editedText == segment.rawText: return false
+        case .unedited where segment.editedText != segment.rawText: return false
+        default: break
+        }
+        if filter.hiddenFillersOnly, !segment.fillersHidden { return false }
+        if filter.missingWordTimingOnly, !TranscriptFilterCounts.hasMissingWordTiming(segment) { return false }
         if filter.selectedRangeOnly {
             guard let selectedRange,
                   segment.start < selectedRange.end,

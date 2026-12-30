@@ -52,6 +52,13 @@ private struct WorkspaceCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(model?.currentDocument == nil || model?.isProjectSaving != false)
                 .accessibilityIdentifier("Save Project As")
+            Divider()
+            Button("Restore Project Version…") { model?.restoreProjectVersion() }
+                .disabled(model?.currentProjectURL == nil || model?.isProjectSaving != false)
+                .accessibilityIdentifier("Restore Project Version")
+            Button("Relink Project Audio…") { model?.relinkProjectAudio() }
+                .disabled(model?.missingProjectMediaSourceIDs.isEmpty != false || model?.isProjectSaving != false)
+                .accessibilityIdentifier("Relink Project Audio")
         }
         CommandMenu("Library") {
             Button("Open Selected Entry") {

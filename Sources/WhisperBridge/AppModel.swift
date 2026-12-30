@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 import WhisperBridgeCore
@@ -9,9 +10,204 @@ extension UTType {
     static let whisperBridgeProject = UTType(exportedAs: "com.paladinv.whisperbridge.project", conformingTo: .data)
 }
 
+private final class ProjectSaveOptionsAccessory: NSView {
+    let storagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let encryptCheckbox = NSButton(checkboxWithTitle: "Encrypt project with a passphrase", target: nil, action: nil)
+    let passphraseField = NSSecureTextField(frame: .zero)
+    let confirmationField = NSSecureTextField(frame: .zero)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        storagePopup.addItems(withTitles: ["Embed audio in project", "Link to original audio files", "Transcript and edits only"])
+        storagePopup.selectItem(at: 0)
+        storagePopup.setAccessibilityIdentifier("ProjectAudioStorageOptions")
+        storagePopup.widthAnchor.constraint(equalToConstant: 330).isActive = true
+        passphraseField.placeholderString = "At least 8 characters"
+        confirmationField.placeholderString = "Confirm passphrase"
+        encryptCheckbox.setAccessibilityIdentifier("EncryptProjectCheckbox")
+        passphraseField.setAccessibilityIdentifier("ProjectPassphraseField")
+        confirmationField.setAccessibilityIdentifier("ProjectPassphraseConfirmationField")
+        passphraseField.isEnabled = false
+        confirmationField.isEnabled = false
+        encryptCheckbox.target = self
+        encryptCheckbox.action = #selector(toggleEncryption)
+        let label = NSTextField(labelWithString: "Audio storage")
+        let stack = NSStackView(views: [label, storagePopup, encryptCheckbox, passphraseField, confirmationField])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            passphraseField.widthAnchor.constraint(equalToConstant: 330),
+            confirmationField.widthAnchor.constraint(equalToConstant: 330)
+        ])
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    var mediaStorage: ProjectMediaStorage {
+        switch storagePopup.indexOfSelectedItem {
+        case 1: .linked
+        case 2: .transcriptOnly
+        default: .embedded
+        }
+    }
+
+    var passphrase: String? {
+        guard encryptCheckbox.state == .on else { return nil }
+        return passphraseField.stringValue
+    }
+
+    var isPassphraseValid: Bool {
+        encryptCheckbox.state == .off ||
+            (passphraseField.stringValue.count >= 8 && passphraseField.stringValue == confirmationField.stringValue)
+    }
+
+    @objc private func toggleEncryption() {
+        passphraseField.isEnabled = encryptCheckbox.state == .on
+        confirmationField.isEnabled = encryptCheckbox.state == .on
+        if encryptCheckbox.state == .off {
+            passphraseField.stringValue = ""
+            confirmationField.stringValue = ""
+        }
+    }
+}
+
+private final class LibraryExportAccessory: NSView {
+    private let formats: [RichTranscriptExportFormat]
+    private let presets: [LibraryExportPreset]
+    let presetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let formatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let filenameField = NSTextField(frame: .zero)
+    let presetNameField = NSTextField(frame: .zero)
+    let includeAudioCheckbox = NSButton(checkboxWithTitle: "Include managed audio in .tst exports", target: nil, action: nil)
+
+    init(formats: [RichTranscriptExportFormat], presets: [LibraryExportPreset]) {
+        self.formats = formats
+        self.presets = presets
+        super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 152))
+        presetPopup.addItem(withTitle: "Custom")
+        for preset in presets {
+            presetPopup.addItem(withTitle: preset.name)
+            presetPopup.lastItem?.representedObject = preset.id.uuidString
+        }
+        formatPopup.addItems(withTitles: formats.map { $0.rawValue.uppercased() })
+        filenameField.placeholderString = "Filename pattern: {name}, {index}, {date}"
+        filenameField.stringValue = "{name}"
+        presetNameField.placeholderString = "Optional: save current settings as a preset"
+        includeAudioCheckbox.state = .off
+        presetPopup.target = self
+        presetPopup.action = #selector(applyPreset)
+        presetPopup.setAccessibilityIdentifier("LibraryExportPresetPicker")
+        formatPopup.setAccessibilityIdentifier("LibraryExportFormatPicker")
+        filenameField.setAccessibilityIdentifier("LibraryExportFilenamePattern")
+        let stack = NSStackView(views: [presetPopup, formatPopup, filenameField, includeAudioCheckbox, presetNameField])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            presetPopup.widthAnchor.constraint(equalToConstant: 360), formatPopup.widthAnchor.constraint(equalToConstant: 360),
+            filenameField.widthAnchor.constraint(equalToConstant: 360), presetNameField.widthAnchor.constraint(equalToConstant: 360)
+        ])
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    var selectedFormat: RichTranscriptExportFormat { formats[max(0, min(formatPopup.indexOfSelectedItem, formats.count - 1))] }
+    var includeAudio: Bool { includeAudioCheckbox.state == .on }
+    var filenameTemplate: String { filenameField.stringValue.isEmpty ? "{name}" : filenameField.stringValue }
+    var newPresetName: String { presetNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    @objc private func applyPreset() {
+        guard presetPopup.indexOfSelectedItem > 0 else { return }
+        let preset = presets[presetPopup.indexOfSelectedItem - 1]
+        formatPopup.selectItem(at: formats.firstIndex(of: preset.format) ?? 0)
+        filenameField.stringValue = preset.filenameTemplate
+        includeAudioCheckbox.state = preset.includeAudio ? .on : .off
+    }
+}
+
 private actor ProjectAutosaveWriter {
-    func update(document: TranscriptDocument, workspace: ProjectWorkspaceState, url: URL) throws {
-        try WhisperBridgeProjectStore.update(document: document, workspace: workspace, at: url)
+    private struct Session {
+        var revision: Int64
+        var keyData: Data?
+        var mediaSourceIDs: Set<UUID>
+        var mediaStorage: ProjectMediaStorage
+    }
+    private var sessions: [String: Session] = [:]
+
+    func establish(url: URL, revision: Int64, keyData: Data?,
+                   mediaSourceIDs: Set<UUID> = [], mediaStorage: ProjectMediaStorage = .embedded) {
+        sessions.removeAll(keepingCapacity: true)
+        sessions[url.standardizedFileURL.path] = Session(revision: revision, keyData: keyData,
+                                                         mediaSourceIDs: mediaSourceIDs, mediaStorage: mediaStorage)
+    }
+
+    func clear() { sessions.removeAll(keepingCapacity: false) }
+
+    func update(document: TranscriptDocument, workspace: ProjectWorkspaceState, url: URL,
+                checkpoint: Bool = false, additionalMediaURLs: [UUID: URL] = [:],
+                additionalMediaSourceIDs: Set<UUID> = [], undoHistoryData: Data? = nil) throws -> Int64 {
+        let path = url.standardizedFileURL.path
+        let session = sessions[path]
+        let revision = try WhisperBridgeProjectStore.update(document: document, workspace: workspace, at: url,
+                                                            expectedRevision: session?.revision,
+                                                            encryptionKeyData: session?.keyData,
+                                                            checkpoint: checkpoint,
+                                                            additionalMediaURLs: additionalMediaURLs,
+                                                            additionalMediaSourceIDs: additionalMediaSourceIDs,
+                                                            undoHistoryData: undoHistoryData)
+        let documentMediaIDs = Set(document.audioTimeline?.sources.map(\.id)
+            ?? (document.audioAssetID == nil ? [] : [document.id]))
+        sessions[path] = Session(revision: revision, keyData: session?.keyData,
+                                 mediaSourceIDs: (session?.mediaSourceIDs ?? []).union(additionalMediaSourceIDs).union(documentMediaIDs),
+                                 mediaStorage: session?.mediaStorage ?? .embedded)
+        return revision
+    }
+
+    func history(url: URL) throws -> [WhisperBridgeProjectHistoryItem] {
+        try WhisperBridgeProjectStore.history(at: url, encryptionKeyData: sessions[url.standardizedFileURL.path]?.keyData)
+    }
+
+    func open(url: URL, into store: TranscriptStore) throws -> WhisperBridgeProjectSnapshot {
+        let path = url.standardizedFileURL.path
+        let keyData = sessions[path]?.keyData
+        let snapshot = try WhisperBridgeProjectStore.open(from: url, into: store, encryptionKeyData: keyData)
+        sessions[path] = Session(revision: snapshot.revision, keyData: snapshot.encryptionKeyData,
+                                 mediaSourceIDs: snapshot.mediaSourceIDs, mediaStorage: snapshot.mediaStorage)
+        return snapshot
+    }
+
+    func restoreHistoryItem(_ id: Int64, url: URL) throws -> WhisperBridgeProjectSnapshot {
+        let path = url.standardizedFileURL.path
+        let session = sessions[path]
+        let snapshot = try WhisperBridgeProjectStore.restoreHistoryItem(id, at: url,
+                                                                        expectedRevision: session?.revision,
+                                                                        encryptionKeyData: session?.keyData)
+        sessions[path] = Session(revision: snapshot.revision, keyData: session?.keyData,
+                                 mediaSourceIDs: session?.mediaSourceIDs ?? snapshot.mediaSourceIDs,
+                                 mediaStorage: session?.mediaStorage ?? snapshot.mediaStorage)
+        return snapshot
+    }
+
+    func relinkMedia(sourceID: UUID, to mediaURL: URL, projectURL: URL) throws {
+        let path = projectURL.standardizedFileURL.path
+        let session = sessions[path]
+        let revision = try WhisperBridgeProjectStore.relinkMedia(sourceID: sourceID, to: mediaURL, at: projectURL,
+                                                                 expectedRevision: session?.revision,
+                                                                 encryptionKeyData: session?.keyData)
+        sessions[path] = Session(revision: revision, keyData: session?.keyData,
+                                 mediaSourceIDs: session?.mediaSourceIDs ?? [],
+                                 mediaStorage: session?.mediaStorage ?? .embedded)
     }
 }
 
@@ -37,13 +233,15 @@ private final class DroppedURLCollector: @unchecked Sendable {
 }
 
 enum LibraryView: String, CaseIterable, Identifiable {
-    case library, favorites, trash
+    case library, favorites, recent, pinned, trash
 
     var id: Self { self }
     var title: String {
         switch self {
         case .library: "Library"
         case .favorites: "Favorites"
+        case .recent: "Recent"
+        case .pinned: "Pinned"
         case .trash: "Trash"
         }
     }
@@ -51,6 +249,8 @@ enum LibraryView: String, CaseIterable, Identifiable {
         switch self {
         case .library: "books.vertical"
         case .favorites: "star"
+        case .recent: "clock"
+        case .pinned: "pin"
         case .trash: "trash"
         }
     }
@@ -71,6 +271,15 @@ struct LibraryDetails: Identifiable, Equatable {
     let audioSize: Int64?
     let isFavorite: Bool
     let trashedAt: Date?
+    let metadata: LibraryEntryMetadata
+    let tags: [LibraryTag]
+    let collections: [LibraryCollection]
+    let audioSampleRate: Double?
+    let audioChannels: Int?
+    let audioBitDepth: Int?
+    let audioCodec: String?
+    let sharedAudioEntryCount: Int
+    let sharedAudioEntryNames: [String]
 }
 
 private struct LibrarySessionSnapshot: Sendable {
@@ -81,7 +290,12 @@ private struct LibrarySessionSnapshot: Sendable {
     let isFavorite: Bool
 }
 
-enum StudioUndoContext: Sendable {
+private struct WatchedFileObservation: Equatable {
+    let size: Int64
+    let modifiedAt: Date?
+}
+
+enum StudioUndoContext: Equatable, Sendable {
     case document
     case library
 }
@@ -91,19 +305,21 @@ private struct StudioUndoPresentation: Equatable {
     var canRedo = false
     var undoName: String?
     var redoName: String?
+    var undoScope: StudioUndoScope?
+    var redoScope: StudioUndoScope?
 }
 
-private struct IndexedSegment: Sendable {
+private struct IndexedSegment: Codable, Sendable {
     let index: Int
     let value: TranscriptSegment
 }
 
-private struct IndexedSpeaker: Sendable {
+private struct IndexedSpeaker: Codable, Sendable {
     let index: Int
     let value: TranscriptSpeaker
 }
 
-private struct DocumentHeader: Equatable, Sendable {
+private struct DocumentHeader: Codable, Equatable, Sendable {
     let title: String
     let sourceFilename: String
     let audioAssetID: String?
@@ -151,7 +367,7 @@ private struct DocumentHeader: Equatable, Sendable {
     }
 }
 
-private struct DocumentPatch: Sendable {
+private struct DocumentPatch: Codable, Sendable {
     let documentID: UUID
     let beforeSegments: [IndexedSegment]
     let afterSegments: [IndexedSegment]
@@ -183,6 +399,59 @@ private struct DocumentPatch: Sendable {
         guard !beforeSegments.isEmpty || !afterSegments.isEmpty || !beforeSpeakers.isEmpty || !afterSpeakers.isEmpty || beforeHeader != afterHeader else { return nil }
     }
 
+    func coalesced(with latest: DocumentPatch) -> DocumentPatch? {
+        guard documentID == latest.documentID else { return nil }
+        let firstSegmentIDs = Set(beforeSegments.map(\.value.id)).union(afterSegments.map(\.value.id))
+        let latestSegmentIDs = Set(latest.beforeSegments.map(\.value.id)).union(latest.afterSegments.map(\.value.id))
+        let segmentIDs = firstSegmentIDs.union(latestSegmentIDs)
+        let firstBeforeSegments = Dictionary(uniqueKeysWithValues: beforeSegments.map { ($0.value.id, $0) })
+        let firstAfterSegments = Dictionary(uniqueKeysWithValues: afterSegments.map { ($0.value.id, $0) })
+        let latestBeforeSegments = Dictionary(uniqueKeysWithValues: latest.beforeSegments.map { ($0.value.id, $0) })
+        let latestAfterSegments = Dictionary(uniqueKeysWithValues: latest.afterSegments.map { ($0.value.id, $0) })
+        let mergedBeforeSegments = segmentIDs.compactMap { id in
+            firstSegmentIDs.contains(id) ? firstBeforeSegments[id] : latestBeforeSegments[id]
+        }.sorted { $0.index < $1.index }
+        let mergedAfterSegments = segmentIDs.compactMap { id in
+            latestSegmentIDs.contains(id) ? latestAfterSegments[id] : firstAfterSegments[id]
+        }.sorted { $0.index < $1.index }
+
+        let firstSpeakerIDs = Set(beforeSpeakers.map(\.value.id)).union(afterSpeakers.map(\.value.id))
+        let latestSpeakerIDs = Set(latest.beforeSpeakers.map(\.value.id)).union(latest.afterSpeakers.map(\.value.id))
+        let speakerIDs = firstSpeakerIDs.union(latestSpeakerIDs)
+        let firstBeforeSpeakers = Dictionary(uniqueKeysWithValues: beforeSpeakers.map { ($0.value.id, $0) })
+        let firstAfterSpeakers = Dictionary(uniqueKeysWithValues: afterSpeakers.map { ($0.value.id, $0) })
+        let latestBeforeSpeakers = Dictionary(uniqueKeysWithValues: latest.beforeSpeakers.map { ($0.value.id, $0) })
+        let latestAfterSpeakers = Dictionary(uniqueKeysWithValues: latest.afterSpeakers.map { ($0.value.id, $0) })
+        let mergedBeforeSpeakers = speakerIDs.compactMap { id in
+            firstSpeakerIDs.contains(id) ? firstBeforeSpeakers[id] : latestBeforeSpeakers[id]
+        }.sorted { $0.index < $1.index }
+        let mergedAfterSpeakers = speakerIDs.compactMap { id in
+            latestSpeakerIDs.contains(id) ? latestAfterSpeakers[id] : firstAfterSpeakers[id]
+        }.sorted { $0.index < $1.index }
+
+        return DocumentPatch(
+            documentID: documentID,
+            beforeSegments: mergedBeforeSegments,
+            afterSegments: mergedAfterSegments,
+            beforeSpeakers: mergedBeforeSpeakers,
+            afterSpeakers: mergedAfterSpeakers,
+            beforeHeader: beforeHeader,
+            afterHeader: latest.afterHeader
+        )
+    }
+
+    private init(documentID: UUID, beforeSegments: [IndexedSegment], afterSegments: [IndexedSegment],
+                 beforeSpeakers: [IndexedSpeaker], afterSpeakers: [IndexedSpeaker],
+                 beforeHeader: DocumentHeader, afterHeader: DocumentHeader) {
+        self.documentID = documentID
+        self.beforeSegments = beforeSegments
+        self.afterSegments = afterSegments
+        self.beforeSpeakers = beforeSpeakers
+        self.afterSpeakers = afterSpeakers
+        self.beforeHeader = beforeHeader
+        self.afterHeader = afterHeader
+    }
+
     var estimatedCost: Int {
         let text = (beforeSegments + afterSegments).reduce(0) { $0 + $1.value.rawText.utf8.count + $1.value.editedText.utf8.count + $1.value.words.count * 48 }
         let speakers = (beforeSpeakers + afterSpeakers).reduce(0) { $0 + $1.value.name.utf8.count + 32 }
@@ -208,8 +477,122 @@ private struct DocumentPatch: Sendable {
     }
 }
 
+private enum StudioSettingUndo: Codable, Sendable {
+    case language(LanguageOption, LanguageOption)
+    case timestampGranularity(TimestampGranularity, TimestampGranularity)
+    case diarizationEnabled(Bool, Bool)
+    case diarizationSensitivity(DiarizationSensitivity, DiarizationSensitivity)
+    case audioInputChannel(AudioInputChannel, AudioInputChannel)
+    case selectedRange(TranscriptTimeRange, TranscriptTimeRange)
+    case decodingOptions(WhisperDecodingOptions, WhisperDecodingOptions)
+    case selectedModel(String, String)
+    case audioExportSettings(AudioExportSettings, AudioExportSettings)
+    case transcriptFilterPresets([TranscriptFilterPreset], [TranscriptFilterPreset])
+    case libraryExportPresets([LibraryExportPreset], [LibraryExportPreset])
+    case audioTimeline(AudioTimeline?, AudioTimeline?)
+}
+
+private enum StudioLibraryUndo: Codable, Sendable {
+    case entries(before: [LibraryEntryUndoSnapshot], after: [LibraryEntryUndoSnapshot])
+    case collection(before: LibraryCollectionUndoSnapshot?, after: LibraryCollectionUndoSnapshot?)
+    case tag(before: LibraryTagUndoSnapshot?, after: LibraryTagUndoSnapshot?)
+    case savedSearch(before: LibrarySavedSearch?, after: LibrarySavedSearch?)
+}
+
+private enum StudioUndoPayload: Codable, Sendable {
+    case document(DocumentPatch)
+    case setting(StudioSettingUndo)
+    case workspace(documentID: UUID?, before: ProjectWorkspaceState, after: ProjectWorkspaceState)
+    case library(StudioLibraryUndo)
+
+    var documentID: UUID? {
+        switch self {
+        case .document(let patch): patch.documentID
+        case .workspace(let documentID, _, _): documentID
+        case .setting, .library: nil
+        }
+    }
+
+    var affectedIDs: Set<UUID> {
+        switch self {
+        case .document(let patch): [patch.documentID]
+        case .workspace(let documentID, _, _): documentID.map { [$0] } ?? []
+        case .setting: []
+        case .library(let change):
+            switch change {
+            case .entries(let before, let after): Set(before.map(\.id)).union(after.map(\.id))
+            case .collection(let before, let after):
+                Set((before?.transcriptIDs ?? []).union(after?.transcriptIDs ?? []))
+            case .tag(let before, let after):
+                Set((before?.transcriptIDs ?? []).union(after?.transcriptIDs ?? []))
+            case .savedSearch: []
+            }
+        }
+    }
+
+    func coalesced(with latest: StudioUndoPayload) -> StudioUndoPayload? {
+        switch (self, latest) {
+        case let (.document(first), .document(last)):
+            return first.coalesced(with: last).map(StudioUndoPayload.document)
+        case let (.workspace(firstID, before, _), .workspace(lastID, _, after)) where firstID == lastID:
+            return .workspace(documentID: firstID, before: before, after: after)
+        case let (.setting(.language(before, _)), .setting(.language(_, after))):
+            return .setting(.language(before, after))
+        case let (.setting(.timestampGranularity(before, _)), .setting(.timestampGranularity(_, after))):
+            return .setting(.timestampGranularity(before, after))
+        case let (.setting(.diarizationEnabled(before, _)), .setting(.diarizationEnabled(_, after))):
+            return .setting(.diarizationEnabled(before, after))
+        case let (.setting(.diarizationSensitivity(before, _)), .setting(.diarizationSensitivity(_, after))):
+            return .setting(.diarizationSensitivity(before, after))
+        case let (.setting(.audioInputChannel(before, _)), .setting(.audioInputChannel(_, after))):
+            return .setting(.audioInputChannel(before, after))
+        case let (.setting(.selectedRange(before, _)), .setting(.selectedRange(_, after))):
+            return .setting(.selectedRange(before, after))
+        case let (.setting(.decodingOptions(before, _)), .setting(.decodingOptions(_, after))):
+            return .setting(.decodingOptions(before, after))
+        case let (.setting(.selectedModel(before, _)), .setting(.selectedModel(_, after))):
+            return .setting(.selectedModel(before, after))
+        case let (.setting(.audioExportSettings(before, _)), .setting(.audioExportSettings(_, after))):
+            return .setting(.audioExportSettings(before, after))
+        case let (.setting(.transcriptFilterPresets(before, _)), .setting(.transcriptFilterPresets(_, after))):
+            return .setting(.transcriptFilterPresets(before, after))
+        case let (.setting(.libraryExportPresets(before, _)), .setting(.libraryExportPresets(_, after))):
+            return .setting(.libraryExportPresets(before, after))
+        case let (.setting(.audioTimeline(before, _)), .setting(.audioTimeline(_, after))):
+            return .setting(.audioTimeline(before, after))
+        default:
+            return nil
+        }
+    }
+
+    static func mergePersistentPayload(_ first: Data, _ latest: Data) -> Data? {
+        func decode(_ data: Data) -> [StudioUndoPayload]? {
+            guard let archive = try? JSONDecoder().decode(StudioUndoPayloadArchive.self, from: data),
+                  archive.version == StudioUndoPayloadArchive.currentVersion else { return nil }
+            let payloads = archive.operations.compactMap { try? JSONDecoder().decode(StudioUndoPayload.self, from: $0) }
+            return payloads.count == archive.operations.count ? payloads : nil
+        }
+        guard let firstPayloads = decode(first), let latestPayloads = decode(latest),
+              !firstPayloads.isEmpty, firstPayloads.count == latestPayloads.count else { return nil }
+        var operations: [Data] = []
+        operations.reserveCapacity(firstPayloads.count)
+        for (firstPayload, latestPayload) in zip(firstPayloads, latestPayloads) {
+            guard let merged = firstPayload.coalesced(with: latestPayload),
+                  let data = try? JSONEncoder().encode(merged) else { return nil }
+            operations.append(data)
+        }
+        return try? JSONEncoder().encode(StudioUndoPayloadArchive(operations: operations))
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
+    private struct TimelineWaveformLoad {
+        let generation: UUID
+        let identity: String
+        let task: Task<Void, Never>
+    }
+
     @Published private(set) var phase: AppPhase = .checkingModel
     @Published private(set) var isModelInstalled = false
     @Published private(set) var modelStates: [String: ModelInstallationState] = [:]
@@ -219,6 +602,8 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(selectedModelID, forKey: "selectedSpeechModelID")
             Task { await refreshModelState() }
             scheduleProjectAutosave()
+            registerSettingChange(name: "Change Speech Model", oldValue: oldValue, newValue: selectedModelID,
+                                  persistentPayload: .setting(.selectedModel(oldValue, selectedModelID))) { $0.selectedModelID = $1 }
         }
     }
     @Published private(set) var selection: AudioSelection?
@@ -226,11 +611,33 @@ final class AppModel: ObservableObject {
     @Published private(set) var progress = 0.0
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusMessage = "Checking the local speech model."
-    @Published var language: LanguageOption = .auto { didSet { scheduleProjectAutosave() } }
+    @Published var language: LanguageOption = .auto {
+        didSet {
+            scheduleProjectAutosave()
+            registerSettingChange(name: "Change Language", oldValue: oldValue, newValue: language,
+                                  persistentPayload: .setting(.language(oldValue, language))) { $0.language = $1 }
+        }
+    }
     @Published private(set) var library: [TranscriptSummary] = []
     @Published var selectedLibraryIDs: Set<UUID> = []
     @Published var libraryView: LibraryView = .library { didSet { refreshLibrary() } }
+    @Published private(set) var libraryCollections: [LibraryCollection] = []
+    @Published private(set) var libraryTags: [LibraryTag] = []
+    @Published private(set) var librarySavedSearches: [LibrarySavedSearch] = []
+    @Published private(set) var libraryStorageSummary: LibraryStorageSummary?
+    @Published private(set) var libraryExportPresets: [LibraryExportPreset] = []
+    @Published private(set) var watchedImportFolderName: String?
+    @Published private(set) var isWatchingImportFolder = false
+    @Published var selectedLibraryCollectionID: UUID? { didSet { refreshLibrary() } }
+    @Published var libraryTagFilter: UUID? { didSet { refreshLibrary() } }
+    @Published var selectedLibrarySavedSearchID: UUID? { didSet { refreshLibrary() } }
+    @Published var libraryWorkflowFilter: LibraryWorkflowStatus? { didSet { refreshLibrary() } }
+    @Published var libraryLanguageFilter = "" { didSet { scheduleLibraryRefresh() } }
+    @Published var libraryMinimumDuration = "" { didSet { scheduleLibraryRefresh() } }
+    @Published var libraryMaximumDuration = "" { didSet { scheduleLibraryRefresh() } }
+    @Published var libraryAudioAvailabilityFilter: Bool? { didSet { refreshLibrary() } }
     @Published private(set) var trashRetention: TranscriptTrashRetention = .forever
+    @Published private(set) var transcriptFilterPresets: [TranscriptFilterPreset] = []
     @Published var librarySort = LibrarySortDescriptor() { didSet { refreshLibrary() } }
     @Published var libraryFilterText = "" { didSet { scheduleLibraryRefresh() } }
     @Published private(set) var renamingLibraryID: UUID?
@@ -244,50 +651,157 @@ final class AppModel: ObservableObject {
     @Published var searchText = ""
     @Published var speakerSearch = ""
     @Published var transcriptSearchText = "" {
-        didSet { scheduleTranscriptQueryUpdate() }
+        didSet {
+            scheduleTranscriptQueryUpdate(); scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Edit Transcript Search", oldValue: oldValue, newValue: transcriptSearchText,
+                                   coalescingKey: "workspace-transcript-search") { $0.transcriptSearchText = $1 }
+        }
     }
     @Published var transcriptSearchOptions = TranscriptQueryOptions() {
-        didSet { scheduleTranscriptQueryUpdate(); scheduleProjectAutosave() }
+        didSet {
+            scheduleTranscriptQueryUpdate(); scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Search Options", oldValue: oldValue, newValue: transcriptSearchOptions,
+                                   coalescingKey: "workspace-search-options") { $0.searchOptions = $1 }
+        }
     }
     @Published var transcriptFilterState = TranscriptFilterState() {
-        didSet { scheduleTranscriptQueryUpdate(); scheduleProjectAutosave() }
+        didSet {
+            scheduleTranscriptQueryUpdate(); scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Transcript Filters", oldValue: oldValue, newValue: transcriptFilterState,
+                                   coalescingKey: "workspace-transcript-filter") { $0.filterState = $1 }
+        }
     }
     @Published var transcriptSortDescriptor = TranscriptSortDescriptor() {
-        didSet { scheduleTranscriptQueryUpdate(); scheduleProjectAutosave() }
+        didSet {
+            scheduleTranscriptQueryUpdate(); scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Transcript Sort", oldValue: oldValue, newValue: transcriptSortDescriptor,
+                                   coalescingKey: "workspace-transcript-sort") { $0.sortDescriptor = $1 }
+        }
     }
     @Published private(set) var visibleTranscriptSegments: [TranscriptSegment] = []
     @Published private(set) var transcriptMatches: [TranscriptSearchMatch] = []
+    @Published private(set) var transcriptFilterCounts = TranscriptFilterCounts()
     @Published private(set) var activeTranscriptMatchIndex: Int?
     @Published private(set) var transcriptQueryError: String?
     @Published private(set) var searchResults: [TranscriptSearchResult] = []
     @Published var selectedSegmentIDs: Set<UUID> = [] { didSet { scheduleProjectAutosave() } }
-    @Published var compactMode = false { didSet { scheduleProjectAutosave() } }
-    @Published var hideFillers = false { didSet { scheduleProjectAutosave() } }
-    @Published var timestampGranularity: TimestampGranularity = .segment
+    @Published var compactMode = false {
+        didSet {
+            scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Transcript Layout", oldValue: oldValue, newValue: compactMode,
+                                   coalescingKey: "workspace-compact-mode") { $0.compactMode = $1 }
+        }
+    }
+    @Published var hideFillers = false {
+        didSet {
+            scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Filler Word Visibility", oldValue: oldValue, newValue: hideFillers,
+                                   coalescingKey: "workspace-hide-fillers") { $0.hideFillers = $1 }
+        }
+    }
+    @Published var timestampGranularity: TimestampGranularity = .segment {
+        didSet {
+            guard oldValue != timestampGranularity, !suppressUndoRegistration else { return }
+            if var document = currentDocument {
+                document.timestampGranularity = timestampGranularity
+                persist(document)
+            }
+            registerSettingChange(name: "Change Timestamps", oldValue: oldValue, newValue: timestampGranularity,
+                                  persistentPayload: .setting(.timestampGranularity(oldValue, timestampGranularity))) { $0.timestampGranularity = $1 }
+        }
+    }
     @Published var decodingPreset: DecodingPreset = .balanced
-    @Published var decodingOptions = DecodingPreset.balanced.options
-    @Published var diarizationEnabled = true { didSet { scheduleProjectAutosave() } }
+    @Published var decodingOptions = DecodingPreset.balanced.options {
+        didSet {
+            guard oldValue != decodingOptions, !suppressUndoRegistration else { return }
+            if var document = currentDocument {
+                document.decodingOptions = decodingOptions
+                persist(document)
+            }
+            decodingPreset = DecodingPreset.allCases.first(where: { $0.options == decodingOptions }) ?? decodingPreset
+            registerSettingChange(name: "Change Decoding Options", oldValue: oldValue, newValue: decodingOptions,
+                                  coalescingKey: "decoding-options",
+                                  persistentPayload: .setting(.decodingOptions(oldValue, decodingOptions))) { model, options in
+                model.decodingOptions = options
+                model.decodingPreset = DecodingPreset.allCases.first(where: { $0.options == options }) ?? model.decodingPreset
+            }
+        }
+    }
+    @Published var diarizationEnabled = true {
+        didSet {
+            scheduleProjectAutosave()
+            registerSettingChange(name: "Change Speaker Detection", oldValue: oldValue, newValue: diarizationEnabled,
+                                  persistentPayload: .setting(.diarizationEnabled(oldValue, diarizationEnabled))) { $0.diarizationEnabled = $1 }
+        }
+    }
+    @Published var diarizationSensitivity: DiarizationSensitivity = .balanced {
+        didSet {
+            UserDefaults.standard.set(diarizationSensitivity.rawValue, forKey: "diarizationSensitivity")
+            registerSettingChange(name: "Change Speaker Separation", oldValue: oldValue, newValue: diarizationSensitivity,
+                                  persistentPayload: .setting(.diarizationSensitivity(oldValue, diarizationSensitivity))) { $0.diarizationSensitivity = $1 }
+        }
+    }
+    @Published var audioInputChannel: AudioInputChannel = .mix {
+        didSet {
+            UserDefaults.standard.set(audioInputChannel.rawValue, forKey: "audioInputChannel")
+            registerSettingChange(name: "Change Audio Channel", oldValue: oldValue, newValue: audioInputChannel,
+                                  persistentPayload: .setting(.audioInputChannel(oldValue, audioInputChannel))) { $0.audioInputChannel = $1 }
+        }
+    }
     @Published private(set) var isDiarizationModelInstalled = false
     @Published private(set) var diarizationUnavailableReason: String?
     @Published var rangeStart = 0.0 {
-        didSet { scheduleProjectAutosave(); if transcriptFilterState.selectedRangeOnly { scheduleTranscriptQueryUpdate() } }
+        didSet {
+            scheduleProjectAutosave(); if transcriptFilterState.selectedRangeOnly { scheduleTranscriptQueryUpdate() }
+            registerWorkspaceValue(name: "Change Selected Range", oldValue: oldValue, newValue: rangeStart,
+                                   coalescingKey: "workspace-range-start") { $0.rangeStart = $1 }
+        }
     }
     @Published var rangeEnd = 0.0 {
-        didSet { scheduleProjectAutosave(); if transcriptFilterState.selectedRangeOnly { scheduleTranscriptQueryUpdate() } }
+        didSet {
+            scheduleProjectAutosave(); if transcriptFilterState.selectedRangeOnly { scheduleTranscriptQueryUpdate() }
+            registerWorkspaceValue(name: "Change Selected Range", oldValue: oldValue, newValue: rangeEnd,
+                                   coalescingKey: "workspace-range-end") { $0.rangeEnd = $1 }
+        }
     }
     @Published var playbackTime = 0.0
     @Published private(set) var waveformSamples: [Float] = []
-    @Published private(set) var audioTimeline: AudioTimeline?
-    @Published var selectedAudioTrackID: UUID?
-    @Published var selectedAudioClipID: UUID?
-    @Published var timelineZoom = 1.0
+    @Published private(set) var audioTimeline: AudioTimeline? {
+        didSet {
+            reconcileTimelineWaveforms()
+            timelineWaveformRequestRevision &+= 1
+        }
+    }
+    @Published private(set) var timelineWaveformSamples: [UUID: [Float]] = [:]
+    @Published private(set) var timelineWaveformUnavailableIDs: Set<UUID> = []
+    @Published private(set) var timelineWaveformRequestRevision = 0
+    @Published var selectedAudioTrackID: UUID? { didSet { scheduleProjectAutosave() } }
+    @Published var selectedAudioClipID: UUID? { didSet { scheduleProjectAutosave() } }
+    @Published var timelineZoom = 1.0 {
+        didSet {
+            scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Timeline Zoom", oldValue: oldValue, newValue: timelineZoom,
+                                   coalescingKey: "workspace-timeline-zoom") { $0.timelineZoom = $1 }
+        }
+    }
     @Published private(set) var masterMeter: AudioMeterSnapshot = .silent
     @Published private(set) var isStudioPlaying = false
     @Published private(set) var isAudioRendering = false
     @Published private(set) var audioRenderProgress = 0.0
-    @Published var audioExportSettings = AudioExportSettings()
+    @Published var audioExportSettings = AudioExportSettings() {
+        didSet {
+            registerSettingChange(name: "Change Audio Export Settings", oldValue: oldValue, newValue: audioExportSettings,
+                                  coalescingKey: "audio-export-settings",
+                                  persistentPayload: .setting(.audioExportSettings(oldValue, audioExportSettings))) { $0.audioExportSettings = $1 }
+        }
+    }
     @Published var playbackSpeed = 1.0 {
-        didSet { if player?.rate ?? 0 > 0 { player?.rate = Float(playbackSpeed) }; scheduleProjectAutosave() }
+        didSet {
+            if player?.rate ?? 0 > 0 { player?.rate = Float(playbackSpeed) }
+            scheduleProjectAutosave()
+            registerWorkspaceValue(name: "Change Playback Speed", oldValue: oldValue, newValue: playbackSpeed,
+                                   coalescingKey: "workspace-playback-speed") { $0.playbackSpeed = $1 }
+        }
     }
     @Published private(set) var batchJobs: [BatchTranscriptionJob] = []
     @Published private(set) var isRecording = false
@@ -320,6 +834,12 @@ final class AppModel: ObservableObject {
     private var projectRevision = 0
     private var projectScopedURL: URL?
     private var hasProjectScopedAccess = false
+    private var suppressProjectAutosave = false
+    @Published private(set) var missingProjectMediaSourceIDs: Set<UUID> = []
+    @Published private(set) var missingLinkedProjectMediaSourceIDs: Set<UUID> = []
+    private var projectMediaAssetIDs: [UUID: String] = [:]
+    private var projectMediaSourceIDs: Set<UUID> = []
+    private var projectMediaStorage: ProjectMediaStorage = .embedded
     private var lastPlaybackProjectCheckpoint = Date.distantPast
     private var searchTask: Task<Void, Never>?
     private var libraryRefreshTask: Task<Void, Never>?
@@ -330,7 +850,17 @@ final class AppModel: ObservableObject {
     private var batchTask: Task<Void, Never>?
     private var batchCancellation: TranscriptionCancellation?
     private var activeBatchJobID: UUID?
+    private var watchedFolderSource: DispatchSourceFileSystemObject?
+    private var watchedFolderURL: URL?
+    private var hasWatchedFolderAccess = false
+    private var watchedScanTask: Task<Void, Never>?
+    private var watchedFolderBaselineComplete = false
+    private var watchedKnownFiles = Set<String>()
+    private var pendingWatchedFiles: [String: WatchedFileObservation] = [:]
     private var waveformTask: Task<Void, Never>?
+    private var timelineWaveformLoads: [UUID: TimelineWaveformLoad] = [:]
+    private var timelineWaveformSampleIdentities: [UUID: String] = [:]
+    private var timelineWaveformUnavailableIdentities: [UUID: String] = [:]
     private let microphoneRecorder = MicrophoneRecorder()
     private let mediaImporter = ExternalMediaImporter()
     private let studioPlayback = AudioStudioPlaybackEngine()
@@ -339,10 +869,10 @@ final class AppModel: ObservableObject {
     private var copiedAudioClip: AudioClip?
     private var diagnosticStarts: [UUID: Date] = [:]
     private var activeTranscriptionOperationID: UUID?
-    private var documentUndoHistories: [UUID: StudioUndoHistory] = [:]
-    private let workspaceUndoHistory = StudioUndoHistory()
-    private let libraryUndoHistory = StudioUndoHistory()
+    private let undoHistory = StudioUndoHistory()
     private var suppressUndoRegistration = false
+    private static let transcriptFilterPresetsDefaultsKey = "transcriptFilterPresets-v1"
+    private static let libraryExportPresetsDefaultsKey = "libraryExportPresets-v1"
 
     init(
         modelStore: ModelStore = ModelStore(),
@@ -353,7 +883,21 @@ final class AppModel: ObservableObject {
     ) {
         let savedModel = UserDefaults.standard.string(forKey: "selectedSpeechModelID") ?? ModelCatalog.defaultModelID
         selectedModelID = ModelCatalog.model(id: savedModel)?.available == true ? savedModel : ModelCatalog.defaultModelID
+        if let savedSensitivity = UserDefaults.standard.string(forKey: "diarizationSensitivity").flatMap(DiarizationSensitivity.init(rawValue:)) {
+            diarizationSensitivity = savedSensitivity
+        }
+        if let savedChannel = UserDefaults.standard.string(forKey: "audioInputChannel").flatMap(AudioInputChannel.init(rawValue:)) {
+            audioInputChannel = savedChannel
+        }
         trashRetention = TranscriptTrashRetention(rawValue: UserDefaults.standard.integer(forKey: "transcriptTrashRetentionDays")) ?? .forever
+        if let data = UserDefaults.standard.data(forKey: Self.transcriptFilterPresetsDefaultsKey),
+           let presets = try? JSONDecoder().decode([TranscriptFilterPreset].self, from: data) {
+            transcriptFilterPresets = presets
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.libraryExportPresetsDefaultsKey),
+           let presets = try? JSONDecoder().decode([LibraryExportPreset].self, from: data) {
+            libraryExportPresets = presets
+        }
         self.modelStore = modelStore
         self.downloader = downloader
         let libraryDirectory = TranscriptStore.defaultDirectory()
@@ -374,6 +918,7 @@ final class AppModel: ObservableObject {
         transcriptStore = try? TranscriptStore(directory: libraryDirectory)
         batchQueueURL = libraryDirectory.appending(path: "batch-queue-v1.json")
         restoreBatchQueue()
+        if !ProcessInfo.processInfo.arguments.contains("--ui-test-reader") { restoreWatchedImportFolder() }
         if ProcessInfo.processInfo.arguments.contains("--ui-test-reader") {
             loadUITestReaderFixture()
         } else {
@@ -383,10 +928,14 @@ final class AppModel: ObservableObject {
                 await refreshModelState()
             }
             refreshLibrary()
+            refreshLibraryStorage()
         }
     }
 
     private func loadUITestReaderFixture() {
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressUndoRegistration = true
+        defer { suppressUndoRegistration = wasSuppressingUndo }
         let ada = TranscriptSpeaker(name: "Ada", colorIndex: 0)
         let grace = TranscriptSpeaker(name: "Grace", colorIndex: 1)
         let audioSource = AudioSource(displayName: "search-fixture.wav", duration: 12)
@@ -398,8 +947,8 @@ final class AppModel: ObservableObject {
             detectedLanguage: "en", modelID: "ui-test", speakers: [ada, grace],
             segments: [
                 TranscriptSegment(start: 0, end: 3, speakerID: ada.id, rawText: "alpha phrase and alpha phrase", isFavorite: true),
-                TranscriptSegment(start: 3, end: 7, speakerID: grace.id, rawText: "beta wildcard example", hasOverlappingSpeech: true),
-                TranscriptSegment(start: 7, end: 10, rawText: "approximate gamma", timingIsApproximate: true),
+                TranscriptSegment(start: 3, end: 7, speakerID: grace.id, rawText: "beta wildcard example", hasOverlappingSpeech: true, transcriptionNeedsReview: true),
+                TranscriptSegment(start: 7, end: 10, rawText: "approximate gamma", timingIsApproximate: true, speakerAssignmentConfidence: 0.05),
                 TranscriptSegment(start: 10, end: 12, speakerID: ada.id, rawText: "deleted alpha", isDeleted: true)
             ], audioTimeline: audioTimeline
         )
@@ -426,8 +975,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var canUndo: Bool { undoPresentation.canUndo && !isApplyingUndo && !isLibraryOperationInProgress }
-    var canRedo: Bool { undoPresentation.canRedo && !isApplyingUndo && !isLibraryOperationInProgress }
+    var canManageLibraryStorage: Bool {
+        !isBusy && batchTask == nil && workTask == nil && !isLibraryOperationInProgress
+    }
+
+    var canUndo: Bool {
+        undoPresentation.canUndo && !isApplyingUndo && !isLibraryOperationInProgress
+            && isUndoScopeAvailable(undoPresentation.undoScope)
+    }
+    var canRedo: Bool {
+        undoPresentation.canRedo && !isApplyingUndo && !isLibraryOperationInProgress
+            && isUndoScopeAvailable(undoPresentation.redoScope)
+    }
     var undoMenuTitle: String { undoPresentation.undoName.map { "Undo \($0)" } ?? "Undo" }
     var redoMenuTitle: String { undoPresentation.redoName.map { "Redo \($0)" } ?? "Redo" }
 
@@ -444,6 +1003,7 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             do {
                 try await history.undo()
+                self?.persistProjectUndoHistory()
                 self?.statusMessage = history.redoName.map { "Undid \($0.lowercased())." } ?? "Undo complete."
             } catch {
                 self?.show(error)
@@ -460,6 +1020,7 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             do {
                 try await history.redo()
+                self?.persistProjectUndoHistory()
                 self?.statusMessage = history.undoName.map { "Redid \($0.lowercased())." } ?? "Redo complete."
             } catch {
                 self?.show(error)
@@ -470,12 +1031,19 @@ final class AppModel: ObservableObject {
     }
 
     private var activeUndoHistory: StudioUndoHistory {
-        if undoContext == .library { return libraryUndoHistory }
-        guard let id = currentDocument?.id else { return workspaceUndoHistory }
-        if let history = documentUndoHistories[id] { return history }
-        let history = StudioUndoHistory()
-        documentUndoHistories[id] = history
-        return history
+        undoHistory
+    }
+
+    private func isUndoScopeAvailable(_ scope: StudioUndoScope?) -> Bool {
+        guard let scope else { return true }
+        switch scope {
+        case .library, .application:
+            return true
+        case .document(let id):
+            return currentDocument?.id == id
+        case .workspace(let id):
+            return currentDocument?.id == id
+        }
     }
 
     private func refreshUndoPresentation() {
@@ -484,15 +1052,15 @@ final class AppModel: ObservableObject {
             canUndo: history.canUndo,
             canRedo: history.canRedo,
             undoName: history.undoName,
-            redoName: history.redoName
+            redoName: history.redoName,
+            undoScope: history.undoScope,
+            redoScope: history.redoScope
         )
     }
 
     private func documentHistory(for id: UUID) -> StudioUndoHistory {
-        if let history = documentUndoHistories[id] { return history }
-        let history = StudioUndoHistory()
-        documentUndoHistories[id] = history
-        return history
+        _ = id
+        return undoHistory
     }
 
     private func registerSettingChange<Value: Equatable>(
@@ -500,75 +1068,166 @@ final class AppModel: ObservableObject {
         oldValue: Value,
         newValue: Value,
         coalescingKey: String? = nil,
+        persistentPayload: StudioUndoPayload? = nil,
+        scope: StudioUndoScope? = nil,
         apply: @escaping @MainActor (AppModel, Value) -> Void
     ) {
         guard !suppressUndoRegistration, oldValue != newValue else { return }
         let documentID = currentDocument?.id
+        let actionScope = scope ?? documentID.map(StudioUndoScope.document) ?? .application
+        let requiresDocumentMatch: Bool
+        let affectedDocumentID: UUID?
+        switch actionScope {
+        case .document(let id):
+            requiresDocumentMatch = true
+            affectedDocumentID = id
+        case .workspace(let id):
+            requiresDocumentMatch = true
+            affectedDocumentID = id
+        case .library, .application:
+            requiresDocumentMatch = false
+            affectedDocumentID = nil
+        }
         activateUndoContext(.document)
-        let history = documentID.map(documentHistory(for:)) ?? workspaceUndoHistory
-        history.register(.init(
+        let history = undoHistory
+        let encodedPayload = persistentPayload.flatMap(encodeUndoPayload)
+        let payloadMerger: (@MainActor (Data, Data) -> Data?)?
+        if coalescingKey == nil {
+            payloadMerger = nil
+        } else {
+            payloadMerger = { first, latest in StudioUndoPayload.mergePersistentPayload(first, latest) }
+        }
+        let undoAction: @MainActor () async throws -> Void = { @MainActor [weak self] in
+            guard let self else { throw TranscriptCoreError.invalidSetting("The workspace is no longer available.") }
+            guard !requiresDocumentMatch || self.currentDocument?.id == affectedDocumentID else {
+                throw TranscriptCoreError.invalidSetting("Open the workspace associated with this undo history before applying it.")
+            }
+            if let persistentPayload {
+                try await self.applyUndoPayload(persistentPayload, useBefore: true)
+            } else {
+                let wasSuppressingUndo = self.suppressUndoRegistration
+                self.suppressUndoRegistration = true
+                defer { self.suppressUndoRegistration = wasSuppressingUndo }
+                apply(self, oldValue)
+                self.scheduleProjectAutosave()
+            }
+        }
+        let redoAction: @MainActor () async throws -> Void = { @MainActor [weak self] in
+            guard let self else { throw TranscriptCoreError.invalidSetting("The workspace is no longer available.") }
+            guard !requiresDocumentMatch || self.currentDocument?.id == affectedDocumentID else {
+                throw TranscriptCoreError.invalidSetting("Open the workspace associated with this undo history before applying it.")
+            }
+            if let persistentPayload {
+                try await self.applyUndoPayload(persistentPayload, useBefore: false)
+            } else {
+                let wasSuppressingUndo = self.suppressUndoRegistration
+                self.suppressUndoRegistration = true
+                defer { self.suppressUndoRegistration = wasSuppressingUndo }
+                apply(self, newValue)
+                self.scheduleProjectAutosave()
+            }
+        }
+        history.register(StudioUndoHistory.Entry(
+            scope: actionScope,
+            affectedIDs: affectedDocumentID.map { [$0] } ?? [],
             name: name,
             cost: 128,
             coalescingKey: coalescingKey,
+            persistentPayload: encodedPayload,
+            mergePersistentPayload: payloadMerger,
+            undo: undoAction,
+            redo: redoAction
+        ))
+        persistProjectUndoHistory()
+        refreshUndoPresentation()
+    }
+
+    private func registerWorkspaceValue<Value: Equatable>(
+        name: String,
+        oldValue: Value,
+        newValue: Value,
+        coalescingKey: String,
+        apply: (inout ProjectWorkspaceState, Value) -> Void
+    ) {
+        guard !suppressUndoRegistration, oldValue != newValue else { return }
+        var after = projectWorkspaceState()
+        var before = after
+        apply(&before, oldValue)
+        apply(&after, newValue)
+        registerWorkspaceChange(name: name, before: before, after: after, coalescingKey: coalescingKey)
+    }
+
+    private func registerWorkspaceChange(
+        name: String,
+        before: ProjectWorkspaceState,
+        after: ProjectWorkspaceState,
+        coalescingKey: String,
+        includeNoop: Bool = false
+    ) {
+        guard !suppressUndoRegistration, includeNoop || before != after else { return }
+        let documentID = currentDocument?.id
+        activateUndoContext(.document)
+        let payload = StudioUndoPayload.workspace(documentID: documentID, before: before, after: after)
+        let encoded = encodeUndoPayload(payload)
+        undoHistory.register(.init(
+            scope: .workspace(documentID),
+            affectedIDs: documentID.map { [$0] } ?? [],
+            name: name,
+            cost: encoded?.count ?? 256,
+            coalescingKey: coalescingKey,
+            persistentPayload: encoded,
+            mergePersistentPayload: StudioUndoPayload.mergePersistentPayload,
             undo: { @MainActor [weak self] in
                 guard let self, self.currentDocument?.id == documentID else {
                     throw TranscriptCoreError.invalidSetting("Open the workspace associated with this undo history before applying it.")
                 }
-                self.suppressUndoRegistration = true
-                apply(self, oldValue)
-                self.suppressUndoRegistration = false
-                self.scheduleProjectAutosave()
+                self.applyWorkspaceState(before)
             },
             redo: { @MainActor [weak self] in
                 guard let self, self.currentDocument?.id == documentID else {
                     throw TranscriptCoreError.invalidSetting("Open the workspace associated with this undo history before applying it.")
                 }
-                self.suppressUndoRegistration = true
-                apply(self, newValue)
-                self.suppressUndoRegistration = false
-                self.scheduleProjectAutosave()
+                self.applyWorkspaceState(after)
             }
         ))
+        persistProjectUndoHistory()
         refreshUndoPresentation()
     }
 
     func setLanguage(_ value: LanguageOption) {
-        let old = language
         language = value
-        registerSettingChange(name: "Change Language", oldValue: old, newValue: value) { $0.language = $1 }
     }
 
     func setTimestampGranularity(_ value: TimestampGranularity) {
-        let old = timestampGranularity
         timestampGranularity = value
-        registerSettingChange(name: "Change Timestamps", oldValue: old, newValue: value) { $0.timestampGranularity = $1 }
     }
 
     func setDiarizationEnabled(_ value: Bool) {
-        let old = diarizationEnabled
         diarizationEnabled = value
-        registerSettingChange(name: "Change Speaker Detection", oldValue: old, newValue: value) { $0.diarizationEnabled = $1 }
+    }
+
+    func setDiarizationSensitivity(_ value: DiarizationSensitivity) {
+        diarizationSensitivity = value
+    }
+
+    func setAudioInputChannel(_ value: AudioInputChannel) {
+        audioInputChannel = value
     }
 
     func setSelectedRange(start: Double, end: Double) {
-        let old = TranscriptTimeRange(start: rangeStart, end: rangeEnd)
-        let new = TranscriptTimeRange(start: start, end: end)
+        var before = projectWorkspaceState()
+        before.rangeStart = rangeStart
+        before.rangeEnd = rangeEnd
+        suppressUndoRegistration = true
         rangeStart = start
         rangeEnd = end
-        registerSettingChange(name: "Change Selected Range", oldValue: old, newValue: new, coalescingKey: "selected-range") {
-            $0.rangeStart = $1.start
-            $0.rangeEnd = $1.end
-        }
+        suppressUndoRegistration = false
+        registerWorkspaceChange(name: "Change Selected Range", before: before, after: projectWorkspaceState(),
+                                coalescingKey: "workspace-selected-range")
     }
 
     func setDecodingOptions(_ value: WhisperDecodingOptions) {
-        let old = decodingOptions
         decodingOptions = value
-        decodingPreset = DecodingPreset.allCases.first(where: { $0.options == value }) ?? decodingPreset
-        registerSettingChange(name: "Change Decoding Options", oldValue: old, newValue: value, coalescingKey: "decoding-options") { model, options in
-            model.decodingOptions = options
-            model.decodingPreset = DecodingPreset.allCases.first(where: { $0.options == options }) ?? model.decodingPreset
-        }
     }
 
     var selectedModel: SpeechModelDescriptor? { ModelCatalog.model(id: selectedModelID) }
@@ -714,9 +1373,7 @@ final class AppModel: ObservableObject {
 
     func selectModel(_ id: String) {
         guard let model = ModelCatalog.model(id: id), model.available else { return }
-        let old = selectedModelID
         selectedModelID = id
-        registerSettingChange(name: "Change Speech Model", oldValue: old, newValue: id) { $0.selectedModelID = $1 }
     }
 
     func refreshModelStates() async {
@@ -769,20 +1426,28 @@ final class AppModel: ObservableObject {
         let urls = panel.urls
         Task { [weak self] in
             guard let self else { return }
+            var timeline = audioTimeline ?? AudioTimeline()
+            var lastTrackID: UUID?
+            var lastClipID: UUID?
             for url in urls {
                 do {
                     let inspected = try await decoder.inspect(url)
                     let asset = try transcriptStore?.importAudio(from: url, duration: inspected.duration)
-                    var timeline = audioTimeline ?? AudioTimeline()
                     let source = AudioSource(assetID: asset?.id, displayName: inspected.displayName, duration: inspected.duration)
                     let clip = AudioClip(sourceID: source.id, sourceRange: .init(start: 0, end: inspected.duration), timelineStart: playbackTime)
                     let track = AudioTrack(name: url.deletingPathExtension().lastPathComponent, colorIndex: timeline.tracks.count % 8, clips: [clip])
                     timeline.sources.append(source); timeline.tracks.append(track)
-                    try commitTimeline(timeline, name: "Add Audio Track")
-                    selectedAudioTrackID = track.id; selectedAudioClipID = clip.id
+                    lastTrackID = track.id
+                    lastClipID = clip.id
                 } catch { show(error); return }
             }
+            do {
+                try commitTimeline(timeline, name: urls.count == 1 ? "Add Audio Track" : "Add Audio Tracks")
+                selectedAudioTrackID = lastTrackID
+                selectedAudioClipID = lastClipID
+            } catch { show(error); return }
             statusMessage = "Added \(urls.count) audio track\(urls.count == 1 ? "" : "s")."
+            refreshLibraryStorage()
         }
     }
 
@@ -795,7 +1460,7 @@ final class AppModel: ObservableObject {
     }
 
     func selectAudio(trackID: UUID, clipID: UUID? = nil) {
-        selectedAudioTrackID = trackID; selectedAudioClipID = clipID; activateUndoContext(.document)
+        selectedAudioTrackID = trackID; selectedAudioClipID = clipID; activateUndoContext(.document); scheduleProjectAutosave()
     }
 
     func toggleTrackMute(_ id: UUID) { mutateTrack(id, name: "Mute Track") { $0.isMuted.toggle() } }
@@ -805,9 +1470,15 @@ final class AppModel: ObservableObject {
         for index in timeline.tracks.indices { timeline.tracks[index].isRecordArmed = timeline.tracks[index].id == id ? !timeline.tracks[index].isRecordArmed : false }
         do { try commitTimeline(timeline, name: "Arm Track") } catch { show(error) }
     }
-    func setTrackVolume(_ id: UUID, _ value: Double) { mutateTrack(id, name: "Adjust Track Level") { $0.volumeDB = value } }
-    func setTrackPan(_ id: UUID, _ value: Double) { mutateTrack(id, name: "Adjust Track Pan") { $0.pan = value } }
-    func renameTrack(_ id: UUID, _ name: String) { mutateTrack(id, name: "Rename Track") { $0.name = name } }
+    func setTrackVolume(_ id: UUID, _ value: Double) {
+        mutateTrack(id, name: "Adjust Track Level", coalescingKey: "audio-track-volume-\(id.uuidString)") { $0.volumeDB = value }
+    }
+    func setTrackPan(_ id: UUID, _ value: Double) {
+        mutateTrack(id, name: "Adjust Track Pan", coalescingKey: "audio-track-pan-\(id.uuidString)") { $0.pan = value }
+    }
+    func renameTrack(_ id: UUID, _ name: String) {
+        mutateTrack(id, name: "Rename Track", coalescingKey: "audio-track-name-\(id.uuidString)") { $0.name = name }
+    }
 
     func splitSelectedClip() {
         guard let timeline = audioTimeline, let trackID = selectedAudioTrackID, let clipID = selectedAudioClipID else { return }
@@ -823,12 +1494,11 @@ final class AppModel: ObservableObject {
               let clip = timeline.tracks.first(where: { $0.id == trackID })?.clips.first(where: { $0.id == clipID }) else { return }
         do {
             let updated = try AudioTimelineEditor.delete(timeline, trackID: trackID, clipID: clipID, ripple: ripple)
-            if var document = currentDocument {
+            try commitTimeline(updated, name: ripple ? "Ripple Delete Clip" : "Delete Clip") { document in
                 document = ripple
                     ? AudioTranscriptSynchronizer.rippleDeleting(in: document, range: .init(start: clip.timelineStart, end: clip.timelineEnd))
                     : AudioTranscriptSynchronizer.trimming(in: document, clipID: clipID, to: .init(start: 0, end: 0.001))
-                document.audioTimeline = updated; document.duration = updated.duration; persist(document)
-            } else { try commitTimeline(updated, name: ripple ? "Ripple Delete Clip" : "Delete Clip") }
+            }
             selectedAudioClipID = nil
         } catch { show(error) }
     }
@@ -862,10 +1532,8 @@ final class AppModel: ObservableObject {
         do {
             let updated = try AudioTimelineEditor.move(timeline, trackID: trackID, clipID: clipID, to: start)
             let delta = start - clip.timelineStart
-            try commitTimeline(updated, name: "Move Audio Clip")
-            if var document = currentDocument {
+            try commitTimeline(updated, name: "Move Audio Clip") { document in
                 document = AudioTranscriptSynchronizer.movingClip(in: document, clipID: clipID, by: delta)
-                document.audioTimeline = updated; document.duration = updated.duration; persist(document)
             }
         } catch { show(error) }
     }
@@ -882,10 +1550,8 @@ final class AppModel: ObservableObject {
         timeline.tracks[trackIndex].clips[clipIndex].sourceRange = .init(start: sourceStart, end: sourceEnd)
         timeline.tracks[trackIndex].clips[clipIndex].timelineStart = start
         do {
-            try commitTimeline(timeline, name: "Trim Audio Clip")
-            if var document = currentDocument {
+            try commitTimeline(timeline, name: "Trim Audio Clip") { document in
                 document = AudioTranscriptSynchronizer.trimming(in: document, clipID: clipID, to: .init(start: start, end: end))
-                document.audioTimeline = timeline; document.duration = timeline.duration; persist(document)
             }
         } catch { show(error) }
     }
@@ -914,25 +1580,38 @@ final class AppModel: ObservableObject {
         do { try commitTimeline(timeline, name: "Concatenate Track Clips") } catch { show(error) }
     }
 
-    func reverseSelectedClip() { mutateSelectedClip(name: "Reverse Clip", invalidatesTranscript: true) { $0.isReversed.toggle() } }
+    func reverseSelectedClip() {
+        mutateSelectedClip(name: "Reverse Clip", transcriptMutation: { document, clipID in
+            document = AudioTranscriptSynchronizer.markingStale(in: document, clipID: clipID)
+        }) { $0.isReversed.toggle() }
+    }
     func toggleSelectedClipPolarity() { mutateSelectedClip(name: "Invert Clip Polarity") { $0.isPolarityInverted.toggle() } }
     func toggleSelectedClipDCRemoval() { mutateSelectedClip(name: "Remove DC Offset") { $0.removeDCOffset.toggle() } }
     func setSelectedClipChannelMode(_ mode: AudioChannelMode) { mutateSelectedClip(name: "Change Clip Channels") { $0.channelMode = mode } }
     func toggleSelectedClipMute() { mutateSelectedClip(name: "Mute Clip") { $0.isMuted.toggle() } }
-    func setSelectedClipGain(_ value: Double) { mutateSelectedClip(name: "Adjust Clip Gain") { $0.gainDB = value } }
+    func setSelectedClipGain(_ value: Double) {
+        guard let id = selectedAudioClipID else { return }
+        mutateSelectedClip(name: "Adjust Clip Gain", coalescingKey: "audio-clip-gain-\(id.uuidString)") { $0.gainDB = value }
+    }
     func setSelectedClipSpeed(_ value: Double) {
         guard let timeline = audioTimeline, let trackID = selectedAudioTrackID, let clipID = selectedAudioClipID,
               let clip = timeline.tracks.first(where: { $0.id == trackID })?.clips.first(where: { $0.id == clipID }) else { return }
         let oldSpeed = clip.speed
-        mutateSelectedClip(name: "Change Clip Speed") { $0.speed = value }
-        if var document = currentDocument {
-            document = AudioTranscriptSynchronizer.changingSpeed(in: document, clipID: clipID, timelineStart: clip.timelineStart, oldSpeed: oldSpeed, newSpeed: value)
-            document.audioTimeline = audioTimeline; persist(document)
-        }
+        mutateSelectedClip(name: "Change Clip Speed", coalescingKey: "audio-clip-speed-\(clipID.uuidString)", transcriptMutation: { document, clipID in
+            document = AudioTranscriptSynchronizer.changingSpeed(in: document, clipID: clipID, timelineStart: clip.timelineStart,
+                                                                 oldSpeed: oldSpeed, newSpeed: value)
+        }) { $0.speed = value }
     }
-    func setSelectedClipPitch(_ value: Double) { mutateSelectedClip(name: "Change Clip Pitch") { $0.pitchSemitones = value } }
+    func setSelectedClipPitch(_ value: Double) {
+        guard let id = selectedAudioClipID else { return }
+        mutateSelectedClip(name: "Change Clip Pitch", coalescingKey: "audio-clip-pitch-\(id.uuidString)") { $0.pitchSemitones = value }
+    }
     func setSelectedClipFade(inward: Bool, value: Double) {
-        mutateSelectedClip(name: inward ? "Adjust Fade In" : "Adjust Fade Out") { if inward { $0.fadeIn = value } else { $0.fadeOut = value } }
+        guard let id = selectedAudioClipID else { return }
+        let key = inward ? "audio-clip-fade-in-\(id.uuidString)" : "audio-clip-fade-out-\(id.uuidString)"
+        mutateSelectedClip(name: inward ? "Adjust Fade In" : "Adjust Fade Out", coalescingKey: key) {
+            if inward { $0.fadeIn = value } else { $0.fadeOut = value }
+        }
     }
 
     func addMarker() {
@@ -995,6 +1674,7 @@ final class AppModel: ObservableObject {
                 selectedAudioClipID = clip.id
                 try commitTimeline(timeline, name: "Record Audio Clip")
                 statusMessage = "Added the recording to the timeline."
+                refreshLibraryStorage()
             } catch { show(error) }
         }
     }
@@ -1080,6 +1760,147 @@ final class AppModel: ObservableObject {
         batchJobs.append(contentsOf: urls.map { BatchTranscriptionJob(sourceURL: $0, sourceBookmark: makeSourceBookmark($0)) })
         persistBatchQueue()
         startBatch()
+    }
+
+    func chooseWatchedImportFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Watch a Folder for New Audio"
+        panel.prompt = "Watch Folder"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let alert = NSAlert()
+        alert.messageText = "Automatically Transcribe New Recordings?"
+        alert.informativeText = "New supported audio files added to this folder will enter the batch queue automatically. Existing files are ignored."
+        alert.addButton(withTitle: "Start Watching")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let bookmark = try folder.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+            UserDefaults.standard.set(bookmark, forKey: "libraryWatchedImportFolderBookmark")
+            startWatchingImportFolder(folder)
+        } catch { show(error) }
+    }
+
+    func stopWatchingImportFolder() {
+        stopWatchingImportFolder(clearBookmark: true)
+    }
+
+    private func restoreWatchedImportFolder() {
+        guard let bookmark = UserDefaults.standard.data(forKey: "libraryWatchedImportFolderBookmark") else { return }
+        do {
+            var stale = false
+            let folder = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale)
+            if stale {
+                let renewed = try folder.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+                UserDefaults.standard.set(renewed, forKey: "libraryWatchedImportFolderBookmark")
+            }
+            startWatchingImportFolder(folder)
+        } catch {
+            UserDefaults.standard.removeObject(forKey: "libraryWatchedImportFolderBookmark")
+        }
+    }
+
+    private func startWatchingImportFolder(_ folder: URL) {
+        stopWatchingImportFolder(clearBookmark: false)
+        let hasAccess = folder.startAccessingSecurityScopedResource()
+        let descriptor = open(folder.path, O_EVTONLY)
+        guard descriptor >= 0 else {
+            if hasAccess { folder.stopAccessingSecurityScopedResource() }
+            show(AppFailure.saveFailed("WhisperBridge could not watch the selected folder."))
+            return
+        }
+        watchedFolderURL = folder
+        hasWatchedFolderAccess = hasAccess
+        watchedImportFolderName = folder.lastPathComponent
+        watchedKnownFiles = Set(UserDefaults.standard.stringArray(forKey: "libraryWatchedImportKnownFiles") ?? [])
+        watchedFolderBaselineComplete = false
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: [.write, .extend, .attrib, .rename, .delete],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.scanWatchedImportFolder() }
+        }
+        source.setCancelHandler { close(descriptor) }
+        watchedFolderSource = source
+        isWatchingImportFolder = true
+        source.resume()
+        scanWatchedImportFolder()
+        statusMessage = "Watching \(folder.lastPathComponent) for new recordings."
+    }
+
+    private func stopWatchingImportFolder(clearBookmark: Bool) {
+        watchedScanTask?.cancel()
+        watchedScanTask = nil
+        watchedFolderSource?.cancel()
+        watchedFolderSource = nil
+        if hasWatchedFolderAccess { watchedFolderURL?.stopAccessingSecurityScopedResource() }
+        hasWatchedFolderAccess = false
+        watchedFolderURL = nil
+        watchedImportFolderName = nil
+        isWatchingImportFolder = false
+        pendingWatchedFiles.removeAll()
+        watchedFolderBaselineComplete = false
+        if clearBookmark { UserDefaults.standard.removeObject(forKey: "libraryWatchedImportFolderBookmark") }
+    }
+
+    private func scanWatchedImportFolder() {
+        guard let folder = watchedFolderURL, isWatchingImportFolder else { return }
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        )) ?? []
+        var ready: [URL] = []
+        for url in urls {
+            guard FilePolicy.allowedExtensions.contains(url.pathExtension.lowercased()),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize, size > 0 else { continue }
+            let observation = WatchedFileObservation(size: Int64(size), modifiedAt: values.contentModificationDate)
+            let key = watchedFileKey(url: url, observation: observation)
+            if !watchedFolderBaselineComplete {
+                watchedKnownFiles.insert(key)
+            } else if !watchedKnownFiles.contains(key) {
+                let path = url.standardizedFileURL.path
+                if let previous = pendingWatchedFiles[path], previous == observation {
+                    pendingWatchedFiles.removeValue(forKey: path)
+                    watchedKnownFiles.insert(key)
+                    ready.append(url)
+                } else {
+                    pendingWatchedFiles[path] = observation
+                }
+            }
+        }
+        if !watchedFolderBaselineComplete {
+            watchedFolderBaselineComplete = true
+            persistWatchedFileKeys()
+        }
+        if !ready.isEmpty {
+            persistWatchedFileKeys()
+            enqueueBatch(ready)
+            statusMessage = "Added \(ready.count) new recording \(ready.count == 1 ? "to" : "s to") the batch queue."
+        }
+        if !pendingWatchedFiles.isEmpty {
+            watchedScanTask?.cancel()
+            watchedScanTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                self?.scanWatchedImportFolder()
+            }
+        }
+    }
+
+    private func watchedFileKey(url: URL, observation: WatchedFileObservation) -> String {
+        "\(url.standardizedFileURL.path)|\(observation.size)|\(observation.modifiedAt?.timeIntervalSince1970 ?? 0)"
+    }
+
+    private func persistWatchedFileKeys() {
+        if watchedKnownFiles.count > 5_000 { watchedKnownFiles = Set(watchedKnownFiles.suffix(5_000)) }
+        UserDefaults.standard.set(Array(watchedKnownFiles), forKey: "libraryWatchedImportKnownFiles")
     }
 
     func cancelBatch() {
@@ -1237,6 +2058,7 @@ final class AppModel: ObservableObject {
         let selectedLanguage = language
         let selectedTimestamps = timestampGranularity
         let selectedDecodingOptions = decodingOptions
+        let selectedAudioInputChannel = audioInputChannel
         batchTask = Task { [weak self] in
             guard let self else { return }
             var createdIDs: [UUID] = []
@@ -1263,7 +2085,7 @@ final class AppModel: ObservableObject {
                     try Task.checkCancellation()
                     if cancellation.isCancelled || batchJobs.first(where: { $0.id == jobID })?.state == .cancelled { throw CancellationError() }
                     updateBatchJob(jobID, persist: true) { $0.state = .decoding }
-                    let samples = try await decoder.decode(item) { [weak self] value in
+                    let samples = try await decoder.decode(item, channel: selectedAudioInputChannel) { [weak self] value in
                         Task { @MainActor [weak self] in
                             self?.updateBatchJob(jobID) { job in
                                 if job.state == .decoding { job.progress = value * 0.2 }
@@ -1307,6 +2129,7 @@ final class AppModel: ObservableObject {
                 persistBatchQueue()
             }
             refreshLibrary()
+            if !createdIDs.isEmpty { refreshLibraryStorage() }
             registerCreatedLibraryEntries(createdIDs, name: "Transcribe Batch")
             batchTask = nil
             if batchJobs.contains(where: { $0.state == .queued }) { startBatch() }
@@ -1346,7 +2169,7 @@ final class AppModel: ObservableObject {
                               words: (item.words ?? []).map { TranscriptWord(start: $0.start, end: $0.end, rawText: $0.text) },
                               timingIsApproximate: item.start == nil || item.end == nil)
         }
-        let segments = TranscriptQualityFilter.removingPathologicalRepetitions(from: generated)
+        let segments = TranscriptQualityFilter.markingPathologicalRepetitions(from: generated)
         progress(1)
         return TranscriptionResult(text: model.engine == .nemotron ? output.text : segments.map(\.rawText).joined(separator: " "), detectedLanguage: output.detectedLanguage, segments: segments)
     }
@@ -1359,6 +2182,8 @@ final class AppModel: ObservableObject {
         releaseProjectScope()
         currentProjectURL = nil
         isProjectDirty = false
+        clearProjectMediaState()
+        Task { await projectWriter.clear() }
         if ["ogg", "opus"].contains(url.pathExtension.lowercased()) {
             normalizeAndInspect(url)
         } else {
@@ -1440,9 +2265,8 @@ final class AppModel: ObservableObject {
     }
 
     func transcribe() {
-        guard let selection else { return }
-        do { transcribe(range: try TranscriptTimeRange(start: rangeStart, end: rangeEnd).validated(duration: selection.duration)) }
-        catch { show(error) }
+        guard selection != nil else { return }
+        transcribe(range: nil)
     }
 
     func transcribeSelection() { transcribe() }
@@ -1521,6 +2345,8 @@ final class AppModel: ObservableObject {
     private func startTranscription(
         range: TranscriptTimeRange?, selection: AudioSelection, selectedModel: SpeechModelDescriptor, useDiarization: Bool
     ) {
+        let selectedDiarizationSensitivity = diarizationSensitivity
+        let selectedAudioInputChannel = audioInputChannel
         clearError()
         let cancellation = TranscriptionCancellation()
         transcriptionCancellation = cancellation
@@ -1534,7 +2360,7 @@ final class AppModel: ObservableObject {
         workTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let samples = try await decoder.decode(selection, range: range) { value in
+                let samples = try await decoder.decode(selection, range: range, channel: selectedAudioInputChannel) { value in
                     Task { @MainActor [weak self] in
                         guard let self, self.phase == .decoding else { return }
                         self.progress = value
@@ -1608,7 +2434,7 @@ final class AppModel: ObservableObject {
                     progress = 1
                 }
                 try Task.checkCancellation()
-                var recognizedSegments = TranscriptQualityFilter.removingPathologicalRepetitions(from: result.segments)
+                var recognizedSegments = TranscriptQualityFilter.markingPathologicalRepetitions(from: result.segments)
                 var detectedSpeakers = nativeSpeakers
                 if !nativeSpeakers.isEmpty, let range, let existing = currentDocument {
                     let nativeIntervals = recognizedSegments.compactMap { segment -> DiarizationInterval? in
@@ -1621,18 +2447,21 @@ final class AppModel: ObservableObject {
                     let nativeOutput = DiarizationOutput(speakers: nativeSpeakers, intervals: nativeIntervals)
                     let reconciled = DiarizationService.reconciling(nativeOutput, replacing: range, in: existing)
                     detectedSpeakers = reconciled.speakers
-                    recognizedSegments = DiarizationService.applying(reconciled, to: recognizedSegments)
+                    recognizedSegments = DiarizationService.mapping(reconciled, to: recognizedSegments).segments
                 } else if useDiarization && nativeSpeakers.isEmpty && selectedModel.engine != .nemotron {
                     guard #available(macOS 15.0, *) else { throw TranscriptCoreError.invalidSetting("Speaker diarization requires macOS 15 or newer.") }
                     if let reason = diarizationUnavailableReason { throw TranscriptCoreError.invalidSetting(reason) }
                     statusMessage = "Detecting speakers locally."
                     updateDiagnostic(diagnosticID, component: .diarization, stage: .diarization)
-                    var diarization = try await DiarizationService.process(samples: samples, modelDirectory: diarizationModelDirectory, timeOffset: range?.start ?? 0)
+                    var diarization = try await DiarizationService.process(
+                        samples: samples, modelDirectory: diarizationModelDirectory,
+                        sensitivity: selectedDiarizationSensitivity, timeOffset: range?.start ?? 0
+                    )
                     if let range, let existing = currentDocument {
                         diarization = DiarizationService.reconciling(diarization, replacing: range, in: existing)
                     }
                     detectedSpeakers = diarization.speakers
-                    recognizedSegments = DiarizationService.applying(diarization, to: recognizedSegments)
+                    recognizedSegments = DiarizationService.mapping(diarization, to: recognizedSegments).segments
                 }
                 if let range, var existing = currentDocument {
                     TranscriptEditing.replace(range: range, with: recognizedSegments, in: &existing)
@@ -1686,7 +2515,20 @@ final class AppModel: ObservableObject {
                 scheduleProjectAutosave()
                 phase = .review
                 progress = 1
-                statusMessage = result.detectedLanguage.map { "Transcript ready · \($0)" } ?? "Transcript ready."
+                let reviewCounts = recognizedSegments.reduce(into: (speaker: 0, text: 0)) { counts, segment in
+                    if segment.speakerID == nil && segment.speakerAssignmentConfidence != nil { counts.speaker += 1 }
+                    if segment.transcriptionNeedsReview { counts.text += 1 }
+                }
+                let readyMessage = result.detectedLanguage.map { "Transcript ready · \($0)" } ?? "Transcript ready."
+                if reviewCounts.speaker > 0 || reviewCounts.text > 0 {
+                    var notices: [String] = []
+                    if reviewCounts.speaker > 0 { notices.append("\(reviewCounts.speaker) speaker labels need review") }
+                    if reviewCounts.text > 0 { notices.append("\(reviewCounts.text) repeated text segments need review") }
+                    statusMessage = readyMessage + " · " + notices.joined(separator: "; ")
+                } else {
+                    statusMessage = readyMessage
+                }
+                if range == nil { refreshLibraryStorage() }
                 finishDiagnostic(diagnosticID, component: .transcription, stage: useDiarization ? .diarization : .transcription, outcome: .succeeded)
             } catch is CancellationError {
                 phase = .ready
@@ -1712,21 +2554,31 @@ final class AppModel: ObservableObject {
     }
 
     private func loadLibraryEntry(_ id: UUID) {
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressUndoRegistration = true
+        defer { suppressUndoRegistration = wasSuppressingUndo }
         do {
             pendingProjectSave?.cancel()
             releaseProjectScope()
             currentProjectURL = nil
             isProjectDirty = false
+            clearProjectMediaState()
+            Task { await projectWriter.clear() }
             resetPlayer()
             transcriptFilterState = TranscriptFilterState()
             transcriptSortDescriptor = TranscriptSortDescriptor()
             currentDocument = try transcriptStore?.load(id: id)
+            try? transcriptStore?.recordOpened(id: id)
+            refreshLibrary()
             if let document = currentDocument {
                 transcript = Transcript(rawText: document.segments.map(\.rawText).joined(separator: "\n"), editedText: document.activeText, detectedLanguage: document.detectedLanguage)
                 selection = document.audioAssetID.flatMap { try? transcriptStore?.audioURL(assetID: $0) }.flatMap { $0 }.flatMap { url in
                     try? AudioSelection(url: url, displayName: document.sourceFilename, byteCount: Int64(url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0), duration: document.duration)
                 }
-                if let selection { loadWaveform(for: selection) } else { waveformSamples = [] }
+                if let selection {
+                    loadWaveform(for: selection)
+                    refreshAudioInputChannelInfo(for: selection, documentID: document.id)
+                } else { waveformSamples = [] }
                 rangeStart = 0; rangeEnd = document.duration
                 timestampGranularity = document.timestampGranularity
                 decodingOptions = document.decodingOptions
@@ -1740,6 +2592,7 @@ final class AppModel: ObservableObject {
     func searchLibrary() {
         do { searchResults = try transcriptStore?.search(searchText, speaker: speakerSearch.isEmpty ? nil : speakerSearch, scope: libraryScope) ?? [] }
         catch { show(error) }
+        refreshLibrary()
     }
 
     func scheduleSearch() {
@@ -1779,37 +2632,67 @@ final class AppModel: ObservableObject {
 
     func commitLibraryRename() {
         guard let id = renamingLibraryID else { return }
-        let oldName = library.first(where: { $0.id == id })?.title
         let name = libraryRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 200 else {
             show(TranscriptCoreError.invalidSetting("Library names must contain 1–200 characters."))
             return
         }
         do {
+            guard let store = transcriptStore else { return }
+            let before = try libraryUndoSnapshots([id], from: store)
             try transcriptStore?.rename(id: id, to: name)
             cancelLibraryRename()
             refreshLibrary()
             statusMessage = "Renamed Library entry."
-            if let oldName {
-                registerLibraryChange(name: "Rename Library Entry", undo: { try $0.rename(id: id, to: oldName) }, redo: { try $0.rename(id: id, to: name) })
-            }
+            let after = try libraryUndoSnapshots([id], from: store)
+            registerLibraryEntrySnapshots(name: "Rename Library Entry", before: before, after: after)
         } catch { show(error) }
     }
 
     func toggleFavoriteForLibrarySelection() {
         let ids = effectiveLibrarySelection
-        guard !ids.isEmpty else { return }
-        let previous = Dictionary(uniqueKeysWithValues: ids.compactMap { id in library.first(where: { $0.id == id }).map { (id, $0.isFavorite) } })
+        guard !ids.isEmpty, let store = transcriptStore else { return }
+        let before: [LibraryEntryUndoSnapshot]
+        do { before = try libraryUndoSnapshots(Array(ids), from: store) }
+        catch { show(error); return }
         let shouldFavorite = ids.contains { id in library.first(where: { $0.id == id })?.isFavorite == false }
         performLibraryMutation(status: shouldFavorite ? "Added to Favorites." : "Removed from Favorites.") { store in
             for id in ids { try store.setFavorite(shouldFavorite, for: id) }
         } onSuccess: { [weak self] in
-            self?.registerLibraryChange(name: shouldFavorite ? "Favorite Library Entries" : "Unfavorite Library Entries", cost: ids.count * 48, undo: { store in
-                for (id, value) in previous { try store.setFavorite(value, for: id) }
-            }, redo: { store in
-                for id in ids { try store.setFavorite(shouldFavorite, for: id) }
-            })
+            guard let self, let after = try? self.libraryUndoSnapshots(Array(ids), from: store) else { return }
+            self.registerLibraryEntrySnapshots(name: shouldFavorite ? "Favorite Library Entries" : "Unfavorite Library Entries",
+                                               before: before, after: after)
         }
+    }
+
+    func togglePinnedForLibrarySelection() {
+        let ids = effectiveLibrarySelection
+        guard !ids.isEmpty, let store = transcriptStore else { return }
+        let before: [LibraryEntryUndoSnapshot]
+        do { before = try libraryUndoSnapshots(Array(ids), from: store) }
+        catch { show(error); return }
+        let wasPinned = ids.contains { id in library.first(where: { $0.id == id })?.isPinned == true }
+        do {
+            try store.setPinned(!wasPinned, for: Array(ids))
+            refreshLibrary()
+            statusMessage = wasPinned ? "Unpinned Library entries." : "Pinned Library entries."
+            let after = try libraryUndoSnapshots(Array(ids), from: store)
+            registerLibraryEntrySnapshots(name: wasPinned ? "Unpin Library Entries" : "Pin Library Entries",
+                                          before: before, after: after)
+        } catch { show(error) }
+    }
+
+    func promptToSaveLibraryView() {
+        let alert = NSAlert()
+        alert.messageText = "Save Smart Collection"
+        alert.informativeText = "Save the current Library filters as a reusable view."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "Collection name"
+        alert.accessoryView = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        saveCurrentSmartCollection(named: field.stringValue)
     }
 
     func duplicateLibrarySelection() {
@@ -1826,27 +2709,26 @@ final class AppModel: ObservableObject {
                 selectedLibraryIDs = Set(created)
                 statusMessage = ids.count == 1 ? "Duplicated Library entry." : "Duplicated \(ids.count) Library entries."
                 refreshLibrary()
-                registerLibraryChange(name: "Duplicate Library Entries", cost: created.count * 64, undo: { store in
-                    for id in created { try store.moveToTrash(id: id) }
-                }, redo: { store in
-                    for id in created { try store.restore(id: id) }
-                })
+                guard let active = try? libraryUndoSnapshots(created, from: store) else { return }
+                let now = Date()
+                let trashed = active.map { snapshot in var copy = snapshot; copy.trashedAt = now; return copy }
+                registerLibraryEntrySnapshots(name: "Duplicate Library Entries", before: trashed, after: active)
             } catch { self?.isLibraryOperationInProgress = false; self?.show(error) }
         }
     }
 
     func moveLibrarySelectionToTrash() {
         let ids = effectiveLibrarySelection
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty, let store = transcriptStore else { return }
+        let before: [LibraryEntryUndoSnapshot]
+        do { before = try libraryUndoSnapshots(Array(ids), from: store) }
+        catch { show(error); return }
         let move: () -> Void = { [weak self] in
             self?.performLibraryMutation(status: ids.count == 1 ? "Moved entry to Trash." : "Moved \(ids.count) entries to Trash.") { store in
                 for id in ids { try store.moveToTrash(id: id) }
             } onSuccess: { [weak self] in
-                self?.registerLibraryChange(name: "Move Library Entries to Trash", cost: ids.count * 48, undo: { store in
-                    for id in ids { try store.restore(id: id) }
-                }, redo: { store in
-                    for id in ids { try store.moveToTrash(id: id) }
-                })
+                guard let self, let after = try? self.libraryUndoSnapshots(Array(ids), from: store) else { return }
+                self.registerLibraryEntrySnapshots(name: "Move Library Entries to Trash", before: before, after: after)
             }
         }
         if let activeID = currentDocument?.id, ids.contains(activeID) {
@@ -1858,15 +2740,15 @@ final class AppModel: ObservableObject {
 
     func restoreLibrarySelection() {
         let ids = effectiveLibrarySelection
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty, let store = transcriptStore else { return }
+        let before: [LibraryEntryUndoSnapshot]
+        do { before = try libraryUndoSnapshots(Array(ids), from: store) }
+        catch { show(error); return }
         performLibraryMutation(status: ids.count == 1 ? "Restored entry." : "Restored \(ids.count) entries.") { store in
             for id in ids { try store.restore(id: id) }
         } onSuccess: { [weak self] in
-            self?.registerLibraryChange(name: "Restore Library Entries", cost: ids.count * 48, undo: { store in
-                for id in ids { try store.moveToTrash(id: id) }
-            }, redo: { store in
-                for id in ids { try store.restore(id: id) }
-            })
+            guard let self, let after = try? self.libraryUndoSnapshots(Array(ids), from: store) else { return }
+            self.registerLibraryEntrySnapshots(name: "Restore Library Entries", before: before, after: after)
         }
     }
 
@@ -1883,8 +2765,8 @@ final class AppModel: ObservableObject {
         performLibraryMutation(status: "Deleted \(ids.count) Library \(ids.count == 1 ? "entry" : "entries").") { store in
             for id in ids { try store.deletePermanently(id: id) }
         } onSuccess: { [weak self] in
-            ids.forEach { self?.documentUndoHistories.removeValue(forKey: $0) }
-            self?.libraryUndoHistory.removeAll()
+            self?.undoHistory.removeEntries(affecting: Set(ids))
+            self?.persistProjectUndoHistory()
             self?.refreshUndoPresentation()
         }
     }
@@ -1898,8 +2780,8 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         performLibraryMutation(status: "Trash emptied.") { store in _ = try store.emptyTrash() } onSuccess: { [weak self] in
-            self?.documentUndoHistories.removeAll()
-            self?.libraryUndoHistory.removeAll()
+            self?.undoHistory.removeAll()
+            self?.persistProjectUndoHistory()
             self?.refreshUndoPresentation()
         }
     }
@@ -1931,7 +2813,8 @@ final class AppModel: ObservableObject {
                 try store.emptyTrash(olderThan: cutoff)
             }.value
             guard deletedCount > 0 else { return }
-            libraryUndoHistory.removeAll()
+            undoHistory.removeAll()
+            persistProjectUndoHistory()
             refreshLibrary()
             statusMessage = "Permanently deleted \(deletedCount) expired Trash \(deletedCount == 1 ? "entry" : "entries")."
         } catch {
@@ -1943,13 +2826,20 @@ final class AppModel: ObservableObject {
         guard let store = transcriptStore else { return }
         do {
             guard let info = try store.entryInfo(id: id) else { return }
+            let sharedAudioEntries = try store.entriesUsingSameAudio(as: id)
             presentedLibraryDetails = LibraryDetails(
                 id: info.id, name: info.name, sourceFilename: info.sourceFilename,
                 duration: info.duration, createdAt: info.createdAt, updatedAt: info.updatedAt,
                 detectedLanguage: info.detectedLanguage, modelID: info.modelID,
                 speakerNames: info.speakerNames, segmentCount: info.segmentCount,
-                audioURL: info.audioURL, audioSize: info.audioSize,
-                isFavorite: info.isFavorite, trashedAt: info.trashedAt
+                audioURL: info.audioURL.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil },
+                audioSize: info.audioSize,
+                isFavorite: info.isFavorite, trashedAt: info.trashedAt,
+                metadata: info.metadata, tags: info.tags, collections: info.collections,
+                audioSampleRate: info.audioSampleRate, audioChannels: info.audioChannels,
+                audioBitDepth: info.audioBitDepth, audioCodec: info.audioCodec,
+                sharedAudioEntryCount: sharedAudioEntries.count,
+                sharedAudioEntryNames: sharedAudioEntries.map(\.title)
             )
         } catch { show(error) }
     }
@@ -1978,12 +2868,20 @@ final class AppModel: ObservableObject {
     }
 
     var activeTranscriptFilterCount: Int {
-        var count = transcriptFilterState.speakerIDs.isEmpty && !transcriptFilterState.includesUnassignedSpeaker ? 0 : 1
+        var count = 0
+        if !transcriptFilterState.speakerIDs.isEmpty { count += 1 }
+        if !transcriptFilterState.excludedSpeakerIDs.isEmpty { count += 1 }
+        if transcriptFilterState.includesUnassignedSpeaker { count += 1 }
         if transcriptFilterState.favoritesOnly { count += 1 }
         if transcriptFilterState.status != .all { count += 1 }
         if transcriptFilterState.overlappingSpeechOnly { count += 1 }
         if transcriptFilterState.approximateTimingOnly { count += 1 }
         if transcriptFilterState.selectedRangeOnly { count += 1 }
+        if transcriptFilterState.timeRange != nil { count += 1 }
+        if transcriptFilterState.minimumDuration != nil || transcriptFilterState.maximumDuration != nil { count += 1 }
+        if transcriptFilterState.textEditStatus != .all { count += 1 }
+        if transcriptFilterState.hiddenFillersOnly { count += 1 }
+        if transcriptFilterState.missingWordTimingOnly { count += 1 }
         return count
     }
 
@@ -2006,6 +2904,78 @@ final class AppModel: ObservableObject {
         transcriptFilterState = TranscriptFilterState()
     }
 
+    func setTranscriptRangeAndDurationFilters(
+        timeRange: TranscriptTimeRange?, minimumDuration: Double?, maximumDuration: Double?
+    ) {
+        var updated = transcriptFilterState
+        updated.timeRange = timeRange
+        updated.minimumDuration = minimumDuration
+        updated.maximumDuration = maximumDuration
+        transcriptFilterState = updated
+    }
+
+    @discardableResult
+    func saveTranscriptFilterPreset(named name: String) -> Bool {
+        let cleanedName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        guard !cleanedName.isEmpty else { return false }
+        let before = transcriptFilterPresets
+        var preset = TranscriptFilterPreset(
+            name: cleanedName,
+            filterState: transcriptFilterState,
+            searchOptions: transcriptSearchOptions,
+            sortDescriptor: transcriptSortDescriptor
+        )
+        if let existingIndex = transcriptFilterPresets.firstIndex(where: {
+            $0.name.localizedCaseInsensitiveCompare(cleanedName) == .orderedSame
+        }) {
+            preset.id = transcriptFilterPresets[existingIndex].id
+            transcriptFilterPresets[existingIndex] = preset
+        } else {
+            transcriptFilterPresets.append(preset)
+            transcriptFilterPresets.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        persistTranscriptFilterPresets()
+        registerSettingChange(
+            name: "Save Transcript Filter Preset", oldValue: before, newValue: transcriptFilterPresets,
+            persistentPayload: .setting(.transcriptFilterPresets(before, transcriptFilterPresets)), scope: .application
+        ) { $0.transcriptFilterPresets = $1 }
+        statusMessage = "Saved filter preset: \(cleanedName)."
+        return true
+    }
+
+    func applyTranscriptFilterPreset(_ preset: TranscriptFilterPreset) {
+        var filter = preset.filterState
+        if let speakers = currentDocument?.speakers {
+            let validIDs = Set(speakers.map(\.id))
+            filter.speakerIDs.formIntersection(validIDs)
+            filter.excludedSpeakerIDs.formIntersection(validIDs)
+        }
+        if let duration = currentDocument?.duration,
+           let range = filter.timeRange,
+           (try? range.validated(duration: duration)) == nil {
+            filter.timeRange = nil
+        }
+        transcriptFilterState = filter
+        transcriptSearchOptions = preset.searchOptions
+        transcriptSortDescriptor = preset.sortDescriptor
+    }
+
+    func deleteTranscriptFilterPreset(_ id: UUID) {
+        let before = transcriptFilterPresets
+        transcriptFilterPresets.removeAll { $0.id == id }
+        guard before != transcriptFilterPresets else { return }
+        persistTranscriptFilterPresets()
+        registerSettingChange(
+            name: "Delete Transcript Filter Preset", oldValue: before, newValue: transcriptFilterPresets,
+            persistentPayload: .setting(.transcriptFilterPresets(before, transcriptFilterPresets)), scope: .application
+        ) { $0.transcriptFilterPresets = $1 }
+    }
+
+    private func persistTranscriptFilterPresets() {
+        guard let data = try? JSONEncoder().encode(transcriptFilterPresets) else { return }
+        UserDefaults.standard.set(data, forKey: Self.transcriptFilterPresetsDefaultsKey)
+    }
+
     func resetTranscriptSort() {
         transcriptSortDescriptor = TranscriptSortDescriptor()
     }
@@ -2015,6 +2985,14 @@ final class AppModel: ObservableObject {
             transcriptFilterState.speakerIDs.remove(id)
         } else {
             transcriptFilterState.speakerIDs.insert(id)
+        }
+    }
+
+    func toggleExcludedTranscriptSpeakerFilter(_ id: UUID) {
+        if transcriptFilterState.excludedSpeakerIDs.contains(id) {
+            transcriptFilterState.excludedSpeakerIDs.remove(id)
+        } else {
+            transcriptFilterState.excludedSpeakerIDs.insert(id)
         }
     }
 
@@ -2043,6 +3021,7 @@ final class AppModel: ObservableObject {
         guard let document = currentDocument else {
             visibleTranscriptSegments = []
             transcriptMatches = []
+            transcriptFilterCounts = TranscriptFilterCounts()
             activeTranscriptMatchIndex = nil
             transcriptQueryError = nil
             return
@@ -2083,6 +3062,7 @@ final class AppModel: ObservableObject {
                 let previousMatch = activeTranscriptMatch
                 visibleTranscriptSegments = evaluation.visibleSegments
                 transcriptMatches = evaluation.matches
+                transcriptFilterCounts = evaluation.filterCounts
                 transcriptQueryError = nil
                 if let previousMatch, let index = evaluation.matches.firstIndex(of: previousMatch) {
                     activeTranscriptMatchIndex = index
@@ -2095,6 +3075,7 @@ final class AppModel: ObservableObject {
             } else {
                 visibleTranscriptSegments = evaluation.visibleSegments
                 transcriptMatches = []
+                transcriptFilterCounts = evaluation.filterCounts
                 activeTranscriptMatchIndex = nil
                 transcriptQueryError = queryError?.localizedDescription
             }
@@ -2107,6 +3088,7 @@ final class AppModel: ObservableObject {
         let before = document
         guard document.segments[index].editedText != text else { return }
         document.segments[index].editedText = text
+        document.segments[index].transcriptionNeedsReview = false
         document.updatedAt = Date()
         currentDocument = document
         transcript = Transcript(rawText: document.segments.map(\.rawText).joined(separator: "\n"), editedText: document.activeText, detectedLanguage: document.detectedLanguage)
@@ -2163,17 +3145,33 @@ final class AppModel: ObservableObject {
     }
 
     func setFillersHidden(_ hidden: Bool) {
+        guard hideFillers != hidden || currentDocument?.segments.contains(where: { $0.fillersHidden != hidden }) == true else { return }
+        let scope = currentDocument.map { StudioUndoScope.document($0.id) } ?? .workspace(nil)
+        let transaction = undoHistory.beginTransaction(name: hidden ? "Hide Filler Words" : "Show Filler Words", scope: scope)
         hideFillers = hidden
         mutateDocument(hidden ? "Hide Filler Words" : "Show Filler Words") { document in
             for index in document.segments.indices { document.segments[index].fillersHidden = hidden }
         }
+        do {
+            try undoHistory.commitTransaction(transaction)
+            persistProjectUndoHistory()
+            refreshUndoPresentation()
+        } catch { show(error) }
     }
 
     func applyPreset(_ preset: DecodingPreset) {
         let old = decodingOptions
+        guard old != preset.options else { return }
+        suppressUndoRegistration = true
         decodingPreset = preset
         decodingOptions = preset.options
-        registerSettingChange(name: "Change Decoding Preset", oldValue: old, newValue: preset.options) { model, options in
+        suppressUndoRegistration = false
+        if var document = currentDocument {
+            document.decodingOptions = preset.options
+            persist(document)
+        }
+        registerSettingChange(name: "Change Decoding Preset", oldValue: old, newValue: preset.options,
+                              persistentPayload: .setting(.decodingOptions(old, preset.options))) { model, options in
             model.decodingOptions = options
             model.decodingPreset = DecodingPreset.allCases.first(where: { $0.options == options }) ?? model.decodingPreset
         }
@@ -2210,20 +3208,65 @@ final class AppModel: ObservableObject {
 
     func openProject(_ url: URL) {
         guard !isBusy, let transcriptStore else { return }
+        if currentDocument != nil, librarySessionHasChanges || transcriptIsDirty {
+            requestCloseCurrentEntry { [weak self] in self?.openProject(url) }
+            return
+        }
         let scoped = url.startAccessingSecurityScopedResource()
+        let needsPassphrase: Bool
+        do { needsPassphrase = try WhisperBridgeProjectStore.requiresPassphrase(at: url) }
+        catch {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            show(error)
+            return
+        }
+        let passphrase = needsPassphrase ? requestProjectPassphrase() : nil
+        if needsPassphrase, passphrase == nil {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return
+        }
         let diagnosticID = beginDiagnostic(.projectPersistence, stage: .projectOpen)
         isProjectSaving = true
         Task { [weak self] in
             guard let self else { if scoped { url.stopAccessingSecurityScopedResource() }; return }
             do {
-                let snapshot = try await Task.detached(priority: .utility) {
-                    try WhisperBridgeProjectStore.open(from: url, into: transcriptStore)
+                var snapshot = try await Task.detached(priority: .utility) {
+                    try WhisperBridgeProjectStore.open(from: url, into: transcriptStore, passphrase: passphrase)
                 }.value
+                await projectWriter.establish(url: url, revision: snapshot.revision, keyData: snapshot.encryptionKeyData,
+                                              mediaSourceIDs: snapshot.mediaSourceIDs, mediaStorage: snapshot.mediaStorage)
+                let encryptionKeyData = snapshot.encryptionKeyData
+                var relinkedAny = false
+                for sourceID in snapshot.missingLinkedMediaSourceIDs {
+                    let sourceName = snapshot.document.audioTimeline?.sources.first(where: { $0.id == sourceID })?.displayName ?? snapshot.document.sourceFilename
+                    let panel = NSOpenPanel()
+                    panel.title = "Relink \(sourceName)"
+                    panel.prompt = "Relink Audio"
+                    panel.allowsMultipleSelection = false
+                    panel.canChooseDirectories = false
+                    guard panel.runModal() == .OK, let mediaURL = panel.url else { continue }
+                    let mediaScoped = mediaURL.startAccessingSecurityScopedResource()
+                    do {
+                        try await projectWriter.relinkMedia(sourceID: sourceID, to: mediaURL, projectURL: url)
+                        relinkedAny = true
+                    } catch {
+                        if mediaScoped { mediaURL.stopAccessingSecurityScopedResource() }
+                        throw error
+                    }
+                    if mediaScoped { mediaURL.stopAccessingSecurityScopedResource() }
+                }
+                if relinkedAny {
+                    snapshot = try await Task.detached(priority: .utility) {
+                        try WhisperBridgeProjectStore.open(from: url, into: transcriptStore, encryptionKeyData: encryptionKeyData)
+                    }.value
+                    await projectWriter.establish(url: url, revision: snapshot.revision, keyData: snapshot.encryptionKeyData,
+                                                  mediaSourceIDs: snapshot.mediaSourceIDs, mediaStorage: snapshot.mediaStorage)
+                }
                 releaseProjectScope()
                 projectScopedURL = url
                 hasProjectScopedAccess = scoped
-                applyProject(snapshot)
                 currentProjectURL = url
+                applyProject(snapshot)
                 isProjectDirty = false
                 isProjectSaving = false
                 captureLibrarySessionSnapshot()
@@ -2239,10 +3282,89 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func requestProjectPassphrase() -> String? {
+        let alert = NSAlert()
+        alert.messageText = "Unlock WhisperBridge Project"
+        alert.informativeText = "Enter the project passphrase. It is kept in memory only while the project is open."
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Open Project")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return field.stringValue
+    }
+
+    func restoreProjectVersion() {
+        guard let url = currentProjectURL else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let versions = try await projectWriter.history(url: url)
+                guard !versions.isEmpty else { statusMessage = "No recovery versions are available yet."; return }
+                let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26), pullsDown: false)
+                let formatter = DateFormatter()
+                formatter.dateStyle = .medium; formatter.timeStyle = .short
+                for version in versions {
+                    popup.addItem(withTitle: "\(formatter.string(from: version.createdAt)) · \(version.segmentCount) segments · \(version.title)")
+                }
+                let alert = NSAlert()
+                alert.messageText = "Restore a Project Version"
+                alert.informativeText = "The selected version will replace the current transcript and workspace. The current version will remain in recovery history."
+                alert.accessoryView = popup
+                alert.addButton(withTitle: "Restore Version")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn,
+                      versions.indices.contains(popup.indexOfSelectedItem) else { return }
+                let selected = versions[popup.indexOfSelectedItem]
+                var snapshot = try await projectWriter.restoreHistoryItem(selected.id, url: url)
+                snapshot.mediaAssetIDs = projectMediaAssetIDs
+                if let currentDocument {
+                    preserveLocalMediaReferences(from: currentDocument, in: &snapshot.document)
+                    snapshot.missingMediaSourceIDs = missingProjectMediaSourceIDs
+                    snapshot.missingLinkedMediaSourceIDs = missingLinkedProjectMediaSourceIDs
+                }
+                applyProject(snapshot)
+                isProjectDirty = false
+                captureLibrarySessionSnapshot()
+                statusMessage = "Restored project version from \(formatter.string(from: selected.createdAt))."
+            } catch { show(error) }
+        }
+    }
+
+    func relinkProjectAudio() {
+        guard let url = currentProjectURL, !missingProjectMediaSourceIDs.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let sourceIDs = missingProjectMediaSourceIDs.sorted { $0.uuidString < $1.uuidString }
+                for sourceID in sourceIDs {
+                    let sourceName = currentDocument?.audioTimeline?.sources.first(where: { $0.id == sourceID })?.displayName
+                        ?? currentDocument?.sourceFilename ?? "audio source"
+                    let panel = NSOpenPanel()
+                    panel.title = "Relink \(sourceName)"
+                    panel.prompt = "Relink Audio"
+                    panel.allowsMultipleSelection = false
+                    panel.canChooseDirectories = false
+                    guard panel.runModal() == .OK, let mediaURL = panel.url else { return }
+                    let scoped = mediaURL.startAccessingSecurityScopedResource()
+                    do { try await projectWriter.relinkMedia(sourceID: sourceID, to: mediaURL, projectURL: url) }
+                    catch { if scoped { mediaURL.stopAccessingSecurityScopedResource() }; throw error }
+                    if scoped { mediaURL.stopAccessingSecurityScopedResource() }
+                }
+                guard let transcriptStore else { return }
+                let snapshot = try await projectWriter.open(url: url, into: transcriptStore)
+                applyProject(snapshot)
+                isProjectDirty = false
+                captureLibrarySessionSnapshot()
+                statusMessage = "Relinked project audio."
+            } catch { show(error) }
+        }
+    }
+
     func saveProject() {
         guard currentDocument != nil else { return }
         guard currentProjectURL != nil else { saveProjectAs(); return }
-        scheduleProjectAutosave(immediate: true)
+        scheduleProjectAutosave(immediate: true, checkpoint: true)
     }
 
     func saveProjectAs() {
@@ -2253,13 +3375,25 @@ final class AppModel: ObservableObject {
         panel.nameFieldStringValue = "\(document.title).whisperbridge"
         panel.allowedContentTypes = [.whisperBridgeProject]
         panel.canCreateDirectories = true
+        let options = ProjectSaveOptionsAccessory(frame: NSRect(x: 0, y: 0, width: 360, height: 145))
+        panel.accessoryView = options
         guard panel.runModal() == .OK, let destination = panel.url else { return }
+        if !options.isPassphraseValid {
+            show(WhisperBridgeProjectError.invalidPassphrase)
+            return
+        }
         let scoped = destination.startAccessingSecurityScopedResource()
         let workspace = projectWorkspaceState()
         let mediaURLs: [UUID: URL]
         do {
-            mediaURLs = try projectMediaURLs(for: document)
-        } catch { show(error); return }
+            mediaURLs = options.mediaStorage == .transcriptOnly ? [:] : try projectMediaURLs(for: document)
+        } catch {
+            if scoped { destination.stopAccessingSecurityScopedResource() }
+            show(error); return
+        }
+        let undoHistoryState = undoHistory.persistentStateSnapshot()
+        let mediaStorage = options.mediaStorage
+        let passphrase = options.passphrase
         let diagnosticID = beginDiagnostic(.projectPersistence, stage: .projectSave)
         isProjectSaving = true
         projectRevision += 1
@@ -2267,13 +3401,29 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             guard let self else { if scoped { destination.stopAccessingSecurityScopedResource() }; return }
             do {
-                try await Task.detached(priority: .utility) {
-                    try WhisperBridgeProjectStore.create(document: document, workspace: workspace, mediaURLs: mediaURLs, at: destination)
+                let context = try await Task.detached(priority: .utility) {
+                    let undoHistoryData = try encodePersistentUndoHistory(undoHistoryState)
+                    return try WhisperBridgeProjectStore.create(document: document, workspace: workspace, mediaURLs: mediaURLs,
+                                                                at: destination, mediaStorage: mediaStorage,
+                                                                passphrase: passphrase, undoHistoryData: undoHistoryData)
                 }.value
                 releaseProjectScope()
                 projectScopedURL = destination
                 hasProjectScopedAccess = scoped
                 currentProjectURL = destination
+                await projectWriter.establish(url: destination, revision: context.revision, keyData: context.encryptionKeyData,
+                                              mediaSourceIDs: context.mediaSourceIDs, mediaStorage: mediaStorage)
+                projectMediaSourceIDs = context.mediaSourceIDs
+                projectMediaStorage = mediaStorage
+                if let timeline = document.audioTimeline {
+                    projectMediaAssetIDs = Dictionary(uniqueKeysWithValues: timeline.sources.compactMap { source in
+                        source.assetID.map { (source.id, $0) }
+                    })
+                } else if let assetID = document.audioAssetID {
+                    projectMediaAssetIDs = [document.id: assetID]
+                } else {
+                    projectMediaAssetIDs = [:]
+                }
                 let changedDuringSave = currentDocument != document || projectWorkspaceState() != workspace
                 if revision == projectRevision { isProjectDirty = changedDuringSave }
                 isProjectSaving = false
@@ -2350,17 +3500,338 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshLibrary() {
-        let query = LibraryQuery(
-            scope: libraryScope,
-            searchText: libraryFilterText,
-            favoritesOnly: libraryView == .favorites,
-            sort: librarySort
-        )
         do {
-            library = try transcriptStore?.list(query) ?? []
+            guard let store = transcriptStore else { return }
+            libraryCollections = try store.collections()
+            libraryTags = try store.tags()
+            librarySavedSearches = try store.savedSearches()
+            var query = selectedLibrarySavedSearchID.flatMap { id in librarySavedSearches.first(where: { $0.id == id })?.query }
+                ?? LibraryQuery(sort: librarySort)
+            query.scope = libraryScope
+            if !libraryFilterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { query.searchText = libraryFilterText }
+            query.favoritesOnly = query.favoritesOnly || libraryView == .favorites
+            query.pinnedOnly = query.pinnedOnly || libraryView == .pinned
+            query.recentOnly = query.recentOnly || libraryView == .recent
+            query.collectionID = selectedLibraryCollectionID ?? query.collectionID
+            query.tagID = libraryTagFilter ?? query.tagID
+            query.workflowStatus = libraryWorkflowFilter ?? query.workflowStatus
+            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { query.contentText = searchText }
+            if !speakerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { query.speakerText = speakerSearch }
+            let languageFilter = libraryLanguageFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !languageFilter.isEmpty { query.language = languageFilter }
+            if let minimum = Double(libraryMinimumDuration), minimum.isFinite, minimum >= 0 { query.minimumDuration = minimum }
+            if let maximum = Double(libraryMaximumDuration), maximum.isFinite, maximum >= 0 { query.maximumDuration = maximum }
+            query.hasManagedAudio = libraryAudioAvailabilityFilter ?? query.hasManagedAudio
+            query.sort = libraryView == .recent
+                ? LibrarySortDescriptor(field: .lastOpenedAt, direction: .descending)
+                : librarySort
+            library = try store.list(query)
             let visible = Set(library.map(\.id))
             selectedLibraryIDs.formIntersection(visible)
         } catch { show(error) }
+    }
+
+    private var currentLibraryQuery: LibraryQuery {
+        var query = LibraryQuery(
+            scope: libraryScope, searchText: libraryFilterText, contentText: searchText, speakerText: speakerSearch,
+            favoritesOnly: libraryView == .favorites,
+            pinnedOnly: libraryView == .pinned, recentOnly: libraryView == .recent,
+            collectionID: selectedLibraryCollectionID, tagID: libraryTagFilter, workflowStatus: libraryWorkflowFilter,
+            language: libraryLanguageFilter.isEmpty ? nil : libraryLanguageFilter,
+            minimumDuration: Double(libraryMinimumDuration), maximumDuration: Double(libraryMaximumDuration),
+            hasManagedAudio: libraryAudioAvailabilityFilter, sort: librarySort
+        )
+        query.minimumDuration = query.minimumDuration.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        query.maximumDuration = query.maximumDuration.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        return query
+    }
+
+    func saveCurrentSmartCollection(named name: String) {
+        guard let store = transcriptStore else { return }
+        do {
+            let saved = try store.saveSearch(name: name, query: currentLibraryQuery)
+            registerLibraryChange(name: "Save Smart Collection", persistentPayload: .library(.savedSearch(before: nil, after: saved)), undo: { store in
+                try store.deleteSavedSearch(id: saved.id)
+            }, redo: { store in
+                try store.restoreSavedSearch(saved)
+            })
+            selectedLibrarySavedSearchID = saved.id
+            statusMessage = "Saved Library view."
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func deleteSmartCollection(_ id: UUID) {
+        guard let store = transcriptStore else { return }
+        do {
+            guard let saved = try store.savedSearches().first(where: { $0.id == id }) else { return }
+            try store.deleteSavedSearch(id: id)
+            registerLibraryChange(name: "Delete Smart Collection", persistentPayload: .library(.savedSearch(before: saved, after: nil)), undo: { store in
+                try store.restoreSavedSearch(saved)
+            }, redo: { store in
+                try store.deleteSavedSearch(id: id)
+            })
+            if selectedLibrarySavedSearchID == id { selectedLibrarySavedSearchID = nil }
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func renameSmartCollection(_ id: UUID, to name: String) {
+        guard let store = transcriptStore,
+              let saved = librarySavedSearches.first(where: { $0.id == id }) else { return }
+        do {
+            let updated = try store.saveSearch(name: name, query: saved.query, id: id)
+            registerLibraryChange(name: "Rename Smart Collection", persistentPayload: .library(.savedSearch(before: saved, after: updated)), undo: { store in
+                try store.restoreSavedSearch(saved)
+            }, redo: { store in
+                try store.restoreSavedSearch(updated)
+            })
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func createLibraryCollection(named name: String) {
+        guard let store = transcriptStore else { return }
+        do {
+            let collection = try store.createCollection(name: name)
+            let snapshot = LibraryCollectionUndoSnapshot(collection: collection, transcriptIDs: [])
+            registerLibraryChange(name: "Create Library Collection", persistentPayload: .library(.collection(before: nil, after: snapshot)), undo: { store in
+                try store.deleteCollection(id: collection.id)
+            }, redo: { store in
+                try store.restoreCollectionUndoSnapshot(snapshot)
+            })
+            selectedLibraryCollectionID = collection.id
+            statusMessage = "Created Library collection."
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func createLibraryTag(named name: String) {
+        guard let store = transcriptStore else { return }
+        do {
+            let tag = try store.createTag(name: name)
+            let snapshot = LibraryTagUndoSnapshot(tag: tag, transcriptIDs: [])
+            registerLibraryChange(name: "Create Library Tag", persistentPayload: .library(.tag(before: nil, after: snapshot)), undo: { store in
+                try store.deleteTag(id: tag.id)
+            }, redo: { store in
+                try store.restoreTagUndoSnapshot(snapshot)
+            })
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func renameLibraryCollection(_ id: UUID, to name: String) {
+        guard let store = transcriptStore else { return }
+        do {
+            guard let before = try store.collectionUndoSnapshot(id: id) else { return }
+            try store.renameCollection(id: id, to: name)
+            guard let after = try store.collectionUndoSnapshot(id: id) else { return }
+            registerLibraryChange(name: "Rename Library Collection", persistentPayload: .library(.collection(before: before, after: after)), undo: { store in
+                try store.restoreCollectionUndoSnapshot(before)
+            }, redo: { store in
+                try store.restoreCollectionUndoSnapshot(after)
+            })
+            refreshLibrary()
+        }
+        catch { show(error) }
+    }
+
+    func deleteLibraryCollection(_ id: UUID) {
+        guard let store = transcriptStore else { return }
+        do {
+            guard let before = try store.collectionUndoSnapshot(id: id) else { return }
+            try store.deleteCollection(id: id)
+            registerLibraryChange(name: "Delete Library Collection", persistentPayload: .library(.collection(before: before, after: nil)), undo: { store in
+                try store.restoreCollectionUndoSnapshot(before)
+            }, redo: { store in
+                try store.deleteCollection(id: id)
+            })
+            if selectedLibraryCollectionID == id { selectedLibraryCollectionID = nil }
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func renameLibraryTag(_ id: UUID, to name: String) {
+        guard let store = transcriptStore else { return }
+        do {
+            guard let before = try store.tagUndoSnapshot(id: id) else { return }
+            try store.renameTag(id: id, to: name)
+            guard let after = try store.tagUndoSnapshot(id: id) else { return }
+            registerLibraryChange(name: "Rename Library Tag", persistentPayload: .library(.tag(before: before, after: after)), undo: { store in
+                try store.restoreTagUndoSnapshot(before)
+            }, redo: { store in
+                try store.restoreTagUndoSnapshot(after)
+            })
+            refreshLibrary()
+        }
+        catch { show(error) }
+    }
+
+    func deleteLibraryTag(_ id: UUID) {
+        guard let store = transcriptStore else { return }
+        do {
+            guard let before = try store.tagUndoSnapshot(id: id) else { return }
+            try store.deleteTag(id: id)
+            registerLibraryChange(name: "Delete Library Tag", persistentPayload: .library(.tag(before: before, after: nil)), undo: { store in
+                try store.restoreTagUndoSnapshot(before)
+            }, redo: { store in
+                try store.deleteTag(id: id)
+            })
+            if libraryTagFilter == id { libraryTagFilter = nil }
+            refreshLibrary()
+        } catch { show(error) }
+    }
+
+    func applyLibraryOrganization(
+        ids: [UUID], collectionIDs: Set<UUID>, tagIDs: Set<UUID>,
+        workflowStatus: LibraryWorkflowStatus?, pinned: Bool?, renameTemplate: String,
+        customFieldKey: String? = nil, customFieldValue: String? = nil
+    ) {
+        guard let store = transcriptStore, !ids.isEmpty, !isLibraryOperationInProgress else { return }
+        let before: [LibraryEntryUndoSnapshot]
+        do { before = try libraryUndoSnapshots(ids, from: store) }
+        catch { show(error); return }
+        isLibraryOperationInProgress = true
+        libraryOperationProgress = 0
+        libraryOperationTask = Task { [weak self] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let template = renameTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var renames: [UUID: String] = [:]
+                    if !template.isEmpty {
+                        for (index, id) in ids.enumerated() {
+                            guard let info = try store.entryInfo(id: id) else { continue }
+                            let date = DateFormatter.localizedString(from: info.createdAt, dateStyle: .short, timeStyle: .none)
+                            let name = template
+                                .replacingOccurrences(of: "{name}", with: info.name)
+                                .replacingOccurrences(of: "{index}", with: String(index + 1))
+                                .replacingOccurrences(of: "{date}", with: date)
+                            renames[id] = name
+                        }
+                    }
+                    try store.organizeEntries(
+                        ids, collectionIDs: collectionIDs, tagIDs: tagIDs,
+                        workflowStatus: workflowStatus, pinned: pinned,
+                        customFieldKey: customFieldKey, customFieldValue: customFieldValue,
+                        renames: renames
+                    )
+                }.value
+                guard let self else { return }
+                isLibraryOperationInProgress = false
+                libraryOperationProgress = 1
+                selectedLibraryIDs = Set(ids)
+                statusMessage = "Updated \(ids.count) Library \(ids.count == 1 ? "entry" : "entries")."
+                refreshLibrary()
+                let after = try libraryUndoSnapshots(ids, from: store)
+                registerLibraryEntrySnapshots(name: "Organize Library Entries", before: before, after: after)
+            } catch {
+                self?.isLibraryOperationInProgress = false
+                self?.show(error)
+            }
+        }
+    }
+
+    func updateLibraryMetadata(id: UUID, metadata: LibraryEntryMetadata, tagIDs: Set<UUID>, collectionIDs: Set<UUID>) {
+        guard let store = transcriptStore else { return }
+        do {
+            let before = try libraryUndoSnapshots([id], from: store)
+            try store.updateLibraryMetadata(id: id, metadata: metadata)
+            try store.setTags(tagIDs, for: [id])
+            try store.setCollections(collectionIDs, for: [id])
+            let after = try libraryUndoSnapshots([id], from: store)
+            registerLibraryEntrySnapshots(name: "Edit Library Metadata", before: before, after: after)
+            refreshLibrary()
+            if presentedLibraryDetails?.id == id { showLibraryInfo(id) }
+        } catch { show(error) }
+    }
+
+    func refreshLibraryStorage() {
+        guard let store = transcriptStore else { return }
+        Task { [weak self] in
+            do {
+                let summary = try await Task.detached(priority: .utility) { try store.storageSummary() }.value
+                self?.libraryStorageSummary = summary
+            } catch { self?.show(error) }
+        }
+    }
+
+    func cleanupOrphanedLibraryAudio() {
+        guard let store = transcriptStore, canManageLibraryStorage else { return }
+        let count = libraryStorageSummary?.orphanedAssetCount ?? 0
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Remove \(count) Unreferenced Audio \(count == 1 ? "File" : "Files")?"
+        alert.informativeText = "Only regular files in the Library’s managed audio folder that no transcript references will be removed. Source recordings and exports are not affected."
+        alert.addButton(withTitle: "Remove Files")
+        alert.addButton(withTitle: "Cancel")
+        guard count > 0, alert.runModal() == .alertFirstButtonReturn else { return }
+        isLibraryOperationInProgress = true
+        libraryOperationProgress = 0
+        libraryOperationTask = Task { [weak self] in
+            do {
+                let removed = try await Task.detached(priority: .utility) { try store.cleanupOrphanedAudioFiles() }.value
+                self?.statusMessage = "Removed \(removed) unreferenced managed audio \(removed == 1 ? "file" : "files")."
+                self?.libraryOperationProgress = 1
+                self?.refreshLibraryStorage()
+            } catch { self?.show(error) }
+            self?.isLibraryOperationInProgress = false
+            self?.libraryOperationTask = nil
+        }
+    }
+
+    func backupLibrary() {
+        guard let store = transcriptStore, canManageLibraryStorage else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a Folder for the Library Backup"
+        panel.prompt = "Save Backup Here"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        let scoped = parent.startAccessingSecurityScopedResource()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        let name = "WhisperBridge Library Backup \(formatter.string(from: Date()))"
+        let destination = parent.appending(path: name, directoryHint: .isDirectory)
+        isLibraryOperationInProgress = true
+        libraryOperationProgress = 0
+        libraryOperationTask = Task { [weak self] in
+            defer { if scoped { parent.stopAccessingSecurityScopedResource() } }
+            do {
+                try await Task.detached(priority: .utility) { try store.createBackup(at: destination) }.value
+                self?.libraryOperationProgress = 1
+                self?.statusMessage = "Created a verified Library backup."
+            } catch { self?.show(error) }
+            self?.isLibraryOperationInProgress = false
+            self?.libraryOperationTask = nil
+        }
+    }
+
+    func restoreLibraryBackup() {
+        guard let store = transcriptStore, canManageLibraryStorage else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a WhisperBridge Library Backup"
+        panel.prompt = "Restore as Copies"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let backup = panel.url else { return }
+        let scoped = backup.startAccessingSecurityScopedResource()
+        isLibraryOperationInProgress = true
+        libraryOperationProgress = 0
+        libraryOperationTask = Task { [weak self] in
+            defer { if scoped { backup.stopAccessingSecurityScopedResource() } }
+            do {
+                let count = try await Task.detached(priority: .utility) { try store.restoreBackup(from: backup) }.value
+                self?.libraryOperationProgress = 1
+                self?.statusMessage = "Restored \(count) Library \(count == 1 ? "entry" : "entries") as copies."
+                self?.refreshLibrary()
+                self?.refreshLibraryStorage()
+            } catch { self?.show(error) }
+            self?.isLibraryOperationInProgress = false
+            self?.libraryOperationTask = nil
+        }
     }
 
     private func scheduleLibraryRefresh() {
@@ -2389,6 +3860,7 @@ final class AppModel: ObservableObject {
                 selectedLibraryIDs = []
                 statusMessage = status
                 refreshLibrary()
+                refreshLibraryStorage()
                 onSuccess()
             } catch is CancellationError {
                 self?.isLibraryOperationInProgress = false
@@ -2403,15 +3875,22 @@ final class AppModel: ObservableObject {
     private func registerLibraryChange(
         name: String,
         cost: Int = 256,
+        persistentPayload: StudioUndoPayload? = nil,
+        affectedIDs: Set<UUID> = [],
+        scope: StudioUndoScope = .library,
         undo: @escaping @Sendable (TranscriptStore) throws -> Void,
         redo: @escaping @Sendable (TranscriptStore) throws -> Void
     ) {
         guard !suppressUndoRegistration, let store = transcriptStore else { return }
-        activateUndoContext(.library)
-        libraryUndoHistory.register(.init(
+        if case .library = scope { activateUndoContext(.library) }
+        else { activateUndoContext(.document) }
+        undoHistory.register(.init(
+            scope: scope,
+            affectedIDs: affectedIDs.union(persistentPayload?.affectedIDs ?? []),
             name: name,
             cost: cost,
             coalescingKey: nil,
+            persistentPayload: persistentPayload.flatMap(encodeUndoPayload),
             undo: { @MainActor [weak self] in
                 try await Task.detached(priority: .userInitiated) { try undo(store) }.value
                 self?.refreshLibrary()
@@ -2421,16 +3900,49 @@ final class AppModel: ObservableObject {
                 self?.refreshLibrary()
             }
         ))
+        persistProjectUndoHistory()
         refreshUndoPresentation()
     }
 
     private func registerCreatedLibraryEntries(_ ids: [UUID], name: String) {
         guard !ids.isEmpty else { return }
-        registerLibraryChange(name: name, cost: ids.count * 64, undo: { store in
-            for id in ids { try store.moveToTrash(id: id) }
-        }, redo: { store in
-            for id in ids { try store.restore(id: id) }
-        })
+        guard let store = transcriptStore,
+              let active = try? libraryUndoSnapshots(ids, from: store), !active.isEmpty else { return }
+        let now = Date()
+        let trashed = active.map { snapshot in
+            var copy = snapshot
+            copy.trashedAt = now
+            return copy
+        }
+        let scope: StudioUndoScope = ids.count == 1 && currentDocument?.id == ids.first
+            ? .document(ids[0]) : .library
+        registerLibraryEntrySnapshots(name: name, before: trashed, after: active, scope: scope)
+    }
+
+    private func libraryUndoSnapshots(_ ids: [UUID], from store: TranscriptStore) throws -> [LibraryEntryUndoSnapshot] {
+        try ids.sorted { $0.uuidString < $1.uuidString }.compactMap { id in
+            guard let info = try store.entryInfo(id: id) else { return nil }
+            return LibraryEntryUndoSnapshot(
+                id: id, name: info.name, isFavorite: info.isFavorite, trashedAt: info.trashedAt,
+                metadata: info.metadata, tagIDs: Set(info.tags.map(\.id)), collectionIDs: Set(info.collections.map(\.id))
+            )
+        }
+    }
+
+    private func registerLibraryEntrySnapshots(
+        name: String,
+        before: [LibraryEntryUndoSnapshot],
+        after: [LibraryEntryUndoSnapshot],
+        scope: StudioUndoScope = .library
+    ) {
+        guard before != after else { return }
+        let ids = Set(before.map(\.id)).union(after.map(\.id))
+        let payload = StudioUndoPayload.library(.entries(before: before, after: after))
+        registerLibraryChange(
+            name: name, cost: max(256, ids.count * 256), persistentPayload: payload, affectedIDs: ids, scope: scope,
+            undo: { store in try store.restoreLibraryEntryUndoSnapshots(before) },
+            redo: { store in try store.restoreLibraryEntryUndoSnapshots(after) }
+        )
     }
 
     func cancelLibraryOperation() {
@@ -2450,12 +3962,19 @@ final class AppModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        let formatPicker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
         let formats = RichTranscriptExportFormat.allCases
-        formatPicker.addItems(withTitles: formats.map { $0.rawValue.uppercased() })
-        panel.accessoryView = formatPicker
+        let accessory = LibraryExportAccessory(formats: formats, presets: libraryExportPresets)
+        panel.accessoryView = accessory
         guard panel.runModal() == .OK, let directory = panel.url else { return }
-        let format = formats[formatPicker.indexOfSelectedItem]
+        let format = accessory.selectedFormat
+        let includeAudio = accessory.includeAudio
+        let filenameTemplate = accessory.filenameTemplate
+        if !accessory.newPresetName.isEmpty {
+            saveLibraryExportPreset(LibraryExportPreset(
+                name: accessory.newPresetName, format: format, includeAudio: includeAudio,
+                filenameTemplate: filenameTemplate
+            ))
+        }
         let scoped = directory.startAccessingSecurityScopedResource()
         isLibraryOperationInProgress = true
         libraryOperationProgress = 0
@@ -2467,13 +3986,18 @@ final class AppModel: ObservableObject {
                 do {
                     try await Task.detached(priority: .utility) {
                         guard let document = try store.load(id: id) else { return }
+                        let date = DateFormatter.localizedString(from: document.createdAt, dateStyle: .short, timeStyle: .none)
+                        let filename = filenameTemplate
+                            .replacingOccurrences(of: "{name}", with: displayNames[id] ?? document.title)
+                            .replacingOccurrences(of: "{index}", with: String(index + 1))
+                            .replacingOccurrences(of: "{date}", with: date)
                         let destination = Self.availableExportURL(
                             in: directory,
-                            name: displayNames[id] ?? document.title,
+                            name: filename,
                             extension: format.rawValue
                         )
                         if format == .tst {
-                            let audioURL = try document.audioAssetID.flatMap { try store.audioURL(assetID: $0) }
+                            let audioURL = includeAudio ? try document.audioAssetID.flatMap { try store.audioURL(assetID: $0) } : nil
                             try TSTArchiveService.exportProject(document, audioURL: audioURL, to: destination)
                         } else {
                             try RichTranscriptExporter.write(document, format: format, to: destination)
@@ -2508,6 +4032,34 @@ final class AppModel: ObservableObject {
         return candidate
     }
 
+    private func saveLibraryExportPreset(_ preset: LibraryExportPreset) {
+        let before = libraryExportPresets
+        var values = libraryExportPresets.filter { $0.name.caseInsensitiveCompare(preset.name) != .orderedSame }
+        values.insert(preset, at: 0)
+        libraryExportPresets = Array(values.prefix(20))
+        persistLibraryExportPresets()
+        registerSettingChange(
+            name: "Save Audio Export Preset", oldValue: before, newValue: libraryExportPresets,
+            persistentPayload: .setting(.libraryExportPresets(before, libraryExportPresets)), scope: .application
+        ) { $0.libraryExportPresets = $1 }
+    }
+
+    func deleteLibraryExportPreset(_ id: UUID) {
+        let before = libraryExportPresets
+        libraryExportPresets.removeAll { $0.id == id }
+        guard before != libraryExportPresets else { return }
+        persistLibraryExportPresets()
+        registerSettingChange(
+            name: "Delete Audio Export Preset", oldValue: before, newValue: libraryExportPresets,
+            persistentPayload: .setting(.libraryExportPresets(before, libraryExportPresets)), scope: .application
+        ) { $0.libraryExportPresets = $1 }
+    }
+
+    private func persistLibraryExportPresets() {
+        guard let data = try? JSONEncoder().encode(libraryExportPresets) else { return }
+        UserDefaults.standard.set(data, forKey: Self.libraryExportPresetsDefaultsKey)
+    }
+
     private func persist(_ document: TranscriptDocument) {
         pendingEditSave?.cancel()
         pendingEditSave = nil
@@ -2527,25 +4079,236 @@ final class AppModel: ObservableObject {
         guard !suppressUndoRegistration, let patch = DocumentPatch(before: before, after: after) else { return }
         activateUndoContext(.document)
         let history = documentHistory(for: patch.documentID)
-        history.register(.init(
+        let payload = encodeUndoPayload(.document(patch))
+        let payloadMerger: (@MainActor (Data, Data) -> Data?)?
+        if coalescingKey == nil {
+            payloadMerger = nil
+        } else {
+            payloadMerger = { first, latest in StudioUndoPayload.mergePersistentPayload(first, latest) }
+        }
+        let undoAction: @MainActor () async throws -> Void = { @MainActor [weak self] in
+            guard let self else { throw TranscriptCoreError.invalidSetting("The workspace is no longer available.") }
+            try self.applyDocumentPatch(patch, useBefore: true)
+        }
+        let redoAction: @MainActor () async throws -> Void = { @MainActor [weak self] in
+            guard let self else { throw TranscriptCoreError.invalidSetting("The workspace is no longer available.") }
+            try self.applyDocumentPatch(patch, useBefore: false)
+        }
+        history.register(StudioUndoHistory.Entry(
+            scope: .document(patch.documentID),
+            affectedIDs: [patch.documentID],
             name: name,
             cost: patch.estimatedCost,
             coalescingKey: coalescingKey,
-            undo: { @MainActor [weak self] in try self?.applyDocumentPatch(patch, useBefore: true) },
-            redo: { @MainActor [weak self] in try self?.applyDocumentPatch(patch, useBefore: false) }
+            persistentPayload: payload,
+            mergePersistentPayload: payloadMerger,
+            undo: undoAction,
+            redo: redoAction
         ))
+        persistProjectUndoHistory()
         refreshUndoPresentation()
     }
 
+    private func persistProjectUndoHistory() {
+        guard currentProjectURL != nil, currentDocument != nil else { return }
+        scheduleProjectAutosave()
+    }
+
+    private func restoreProjectUndoHistory(_ data: Data?, documentID: UUID) {
+        let history = documentHistory(for: documentID)
+        guard let data, let state = try? JSONDecoder().decode(StudioUndoHistory.PersistentState.self, from: data) else {
+            history.removeAll()
+            refreshUndoPresentation()
+            return
+        }
+        history.restorePersistentState(state) { [weak self] record in
+            guard let self, let payloads = Self.decodeUndoPayloadOperations(record.payload), !payloads.isEmpty else { return nil }
+            let inferredDocumentID = payloads.compactMap(\.documentID).first ?? documentID
+            let resolvedScope = record.scope ?? .document(inferredDocumentID)
+            let affectedIDs = payloads.reduce(into: Set<UUID>()) { $0.formUnion($1.affectedIDs) }
+            return StudioUndoHistory.Entry(
+                scope: resolvedScope,
+                affectedIDs: record.affectedIDs ?? affectedIDs,
+                name: record.name,
+                cost: record.cost,
+                coalescingKey: nil,
+                persistentPayload: record.payload,
+                undo: { @MainActor [weak self] in
+                    guard let self else { throw TranscriptCoreError.invalidSetting("The workspace is no longer available.") }
+                    try await self.applyUndoPayloads(payloads, useBefore: true)
+                },
+                redo: { @MainActor [weak self] in
+                    guard let self else { throw TranscriptCoreError.invalidSetting("The workspace is no longer available.") }
+                    try await self.applyUndoPayloads(payloads, useBefore: false)
+                }
+            )
+        }
+        refreshUndoPresentation()
+    }
+
+    private func encodeUndoPayload(_ payload: StudioUndoPayload) -> Data? {
+        guard let operation = try? JSONEncoder().encode(payload) else { return nil }
+        return try? JSONEncoder().encode(StudioUndoPayloadArchive(operations: [operation]))
+    }
+
+    private static func decodeUndoPayloadOperations(_ data: Data) -> [StudioUndoPayload]? {
+        if let archive = try? JSONDecoder().decode(StudioUndoPayloadArchive.self, from: data),
+           archive.version == StudioUndoPayloadArchive.currentVersion {
+            guard !archive.operations.isEmpty else { return nil }
+            let payloads = archive.operations.compactMap(decodeLegacyOrCurrentUndoPayload)
+            return payloads.count == archive.operations.count ? payloads : nil
+        }
+        return decodeLegacyOrCurrentUndoPayload(data).map { [$0] }
+    }
+
+    private static func decodeLegacyOrCurrentUndoPayload(_ data: Data) -> StudioUndoPayload? {
+        if let payload = try? JSONDecoder().decode(StudioUndoPayload.self, from: data) { return payload }
+        if let patch = try? JSONDecoder().decode(DocumentPatch.self, from: data) { return .document(patch) }
+        return nil
+    }
+
+    private func applyUndoPayload(_ payload: StudioUndoPayload, useBefore: Bool) async throws {
+        switch payload {
+        case .document(let patch):
+            try applyDocumentPatch(patch, useBefore: useBefore)
+        case .setting(let setting):
+            try applySettingUndo(setting, useBefore: useBefore)
+        case .workspace(let documentID, let before, let after):
+            let expectedID = documentID
+            guard currentDocument?.id == expectedID else {
+                throw TranscriptCoreError.invalidSetting("Open the workspace associated with this undo history before applying it.")
+            }
+            applyWorkspaceState(useBefore ? before : after)
+        case .library(let change):
+            guard let store = transcriptStore else { throw TranscriptCoreError.database("The Library is unavailable.") }
+            try await Task.detached(priority: .userInitiated) {
+                try Self.applyLibraryUndo(change, useBefore: useBefore, to: store)
+            }.value
+            refreshLibrary()
+        }
+        refreshUndoPresentation()
+    }
+
+    private func applyUndoPayloads(_ payloads: [StudioUndoPayload], useBefore: Bool) async throws {
+        let ordered = useBefore ? Array(payloads.reversed()) : payloads
+        var applied: [StudioUndoPayload] = []
+        do {
+            for payload in ordered {
+                try await applyUndoPayload(payload, useBefore: useBefore)
+                applied.append(payload)
+            }
+        } catch {
+            for payload in applied.reversed() { try? await applyUndoPayload(payload, useBefore: !useBefore) }
+            throw error
+        }
+    }
+
+    nonisolated private static func applyLibraryUndo(_ change: StudioLibraryUndo, useBefore: Bool, to store: TranscriptStore) throws {
+        switch change {
+        case .entries(let before, let after):
+            try store.restoreLibraryEntryUndoSnapshots(useBefore ? before : after)
+        case .collection(let before, let after):
+            if let snapshot = useBefore ? before : after { try store.restoreCollectionUndoSnapshot(snapshot) }
+            else if let snapshot = useBefore ? after : before { try store.deleteCollection(id: snapshot.collection.id) }
+        case .tag(let before, let after):
+            if let snapshot = useBefore ? before : after { try store.restoreTagUndoSnapshot(snapshot) }
+            else if let snapshot = useBefore ? after : before { try store.deleteTag(id: snapshot.tag.id) }
+        case .savedSearch(let before, let after):
+            if let saved = useBefore ? before : after { try store.restoreSavedSearch(saved) }
+            else if let saved = useBefore ? after : before { try store.deleteSavedSearch(id: saved.id) }
+        }
+    }
+
+    private func applySettingUndo(_ setting: StudioSettingUndo, useBefore: Bool) throws {
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressUndoRegistration = true
+        defer { suppressUndoRegistration = wasSuppressingUndo }
+        switch setting {
+        case .language(let before, let after): language = useBefore ? before : after
+        case .timestampGranularity(let before, let after):
+            timestampGranularity = useBefore ? before : after
+            if var document = currentDocument {
+                document.timestampGranularity = timestampGranularity
+                persist(document)
+            }
+        case .diarizationEnabled(let before, let after): diarizationEnabled = useBefore ? before : after
+        case .diarizationSensitivity(let before, let after): diarizationSensitivity = useBefore ? before : after
+        case .audioInputChannel(let before, let after): audioInputChannel = useBefore ? before : after
+        case .selectedRange(let before, let after):
+            let value = useBefore ? before : after
+            rangeStart = value.start
+            rangeEnd = value.end
+        case .decodingOptions(let before, let after):
+            decodingOptions = useBefore ? before : after
+            if var document = currentDocument {
+                document.decodingOptions = decodingOptions
+                persist(document)
+            }
+            decodingPreset = DecodingPreset.allCases.first(where: { $0.options == decodingOptions }) ?? decodingPreset
+        case .selectedModel(let before, let after): selectedModelID = useBefore ? before : after
+        case .audioExportSettings(let before, let after): audioExportSettings = useBefore ? before : after
+        case .transcriptFilterPresets(let before, let after):
+            transcriptFilterPresets = useBefore ? before : after
+            persistTranscriptFilterPresets()
+        case .libraryExportPresets(let before, let after):
+            libraryExportPresets = useBefore ? before : after
+            persistLibraryExportPresets()
+        case .audioTimeline(let before, let after):
+            audioTimeline = useBefore ? before : after
+            scheduleProjectAutosave()
+        }
+        scheduleProjectAutosave()
+    }
+
+    private func applyWorkspaceState(_ state: ProjectWorkspaceState) {
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressUndoRegistration = true
+        defer { suppressUndoRegistration = wasSuppressingUndo }
+        playbackSpeed = state.playbackSpeed
+        rangeStart = state.rangeStart
+        rangeEnd = state.rangeEnd
+        selectedSegmentIDs = state.selectedSegmentIDs
+        compactMode = state.compactMode
+        hideFillers = state.hideFillers
+        selectedModelID = state.selectedModelID
+        language = LanguageOption(rawValue: state.languageCode) ?? .auto
+        diarizationEnabled = state.diarizationEnabled
+        transcriptSearchOptions = state.searchOptions
+        transcriptFilterState = state.filterState
+        transcriptSortDescriptor = state.sortDescriptor
+        selectedAudioTrackID = state.selectedAudioTrackID
+        selectedAudioClipID = state.selectedAudioClipID
+        timelineZoom = state.timelineZoom
+        transcriptSearchText = state.transcriptSearchText
+        playbackTime = state.playbackTime
+        scheduleProjectAutosave()
+    }
+
     private func applyDocumentPatch(_ patch: DocumentPatch, useBefore: Bool) throws {
-        guard var document = currentDocument, document.id == patch.documentID else {
+        guard let current = currentDocument, current.id == patch.documentID else {
             throw TranscriptCoreError.invalidSetting("Open the transcript associated with this undo history before applying it.")
         }
+        var document = current
+        let wasSuppressingUndo = suppressUndoRegistration
         suppressUndoRegistration = true
-        defer { suppressUndoRegistration = false }
+        defer { suppressUndoRegistration = wasSuppressingUndo }
         if useBefore { patch.applyingBefore(to: &document) }
         else { patch.applyingAfter(to: &document) }
+        preserveLocalMediaReferences(from: current, in: &document)
         persist(document)
+    }
+
+    private func preserveLocalMediaReferences(from current: TranscriptDocument, in restored: inout TranscriptDocument) {
+        restored.audioAssetID = current.audioAssetID
+        guard var timeline = restored.audioTimeline else {
+            restored.audioAssetID = projectMediaAssetIDs.values.first ?? current.audioAssetID
+            return
+        }
+        for index in timeline.sources.indices {
+            timeline.sources[index].assetID = projectMediaAssetIDs[timeline.sources[index].id]
+        }
+        restored.audioTimeline = timeline
+        restored.audioAssetID = timeline.sources.first?.assetID ?? current.audioAssetID
     }
 
     private func mutateDocument(
@@ -2592,19 +4355,22 @@ final class AppModel: ObservableObject {
             sortDescriptor: transcriptSortDescriptor,
             selectedAudioTrackID: selectedAudioTrackID,
             selectedAudioClipID: selectedAudioClipID,
-            timelineZoom: timelineZoom
+            timelineZoom: timelineZoom,
+            transcriptSearchText: transcriptSearchText
         )
     }
 
-    private func projectMediaURLs(for document: TranscriptDocument) throws -> [UUID: URL] {
-        guard let timeline = document.audioTimeline ?? audioTimeline else {
+    private func projectMediaURLs(for document: TranscriptDocument, sourceIDs: Set<UUID>? = nil) throws -> [UUID: URL] {
+        guard let timeline = document.audioTimeline else {
+            guard sourceIDs?.contains(document.id) ?? true else { return [:] }
             if let assetID = document.audioAssetID, let url = try transcriptStore?.audioURL(assetID: assetID) {
-                return [UUID(): url]
+                return [document.id: url]
             }
             return [:]
         }
         var result: [UUID: URL] = [:]
         for source in timeline.sources {
+            if let sourceIDs, !sourceIDs.contains(source.id) { continue }
             if let assetID = source.assetID, let url = try transcriptStore?.audioURL(assetID: assetID) { result[source.id] = url }
             else if timeline.sources.count == 1, let selection { result[source.id] = selection.url }
             else { throw AudioStudioError.missingSource(source.id) }
@@ -2612,41 +4378,89 @@ final class AppModel: ObservableObject {
         return result
     }
 
-    private func commitTimeline(_ timeline: AudioTimeline, name: String) throws {
+    private func projectMediaAdditions(for document: TranscriptDocument) throws -> (sourceIDs: Set<UUID>, urls: [UUID: URL]) {
+        let documentSourceIDs: Set<UUID>
+        if let timeline = document.audioTimeline {
+            documentSourceIDs = Set(timeline.sources.map(\.id))
+        } else if document.audioAssetID != nil || projectMediaStorage == .transcriptOnly {
+            documentSourceIDs = [document.id]
+        } else {
+            documentSourceIDs = []
+        }
+        let newSourceIDs = documentSourceIDs.subtracting(projectMediaSourceIDs)
+        guard !newSourceIDs.isEmpty, projectMediaStorage != .transcriptOnly else { return (newSourceIDs, [:]) }
+        return (newSourceIDs, try projectMediaURLs(for: document, sourceIDs: newSourceIDs))
+    }
+
+    private func commitTimeline(
+        _ timeline: AudioTimeline,
+        name: String,
+        coalescingKey: String? = nil,
+        transcriptMutation: ((inout TranscriptDocument) -> Void)? = nil
+    ) throws {
         let timeline = try timeline.validated()
         let previous = audioTimeline
+        let scope = currentDocument.map { StudioUndoScope.document($0.id) } ?? .workspace(nil)
+        let payloadMerger: (@MainActor (Data, Data) -> Data?)?
+        if coalescingKey == nil {
+            payloadMerger = nil
+        } else {
+            payloadMerger = { first, latest in StudioUndoPayload.mergePersistentPayload(first, latest) }
+        }
+        let transaction = undoHistory.beginTransaction(
+            name: name,
+            scope: scope,
+            coalescingKey: coalescingKey,
+            mergePersistentPayload: payloadMerger
+        )
         audioTimeline = timeline
         if var document = currentDocument {
             let before = document
             document.audioTimeline = timeline; document.duration = timeline.duration; document.updatedAt = Date()
-            persist(document); registerDocumentChange(name: name, before: before, after: document)
+            transcriptMutation?(&document)
+            persist(document); registerDocumentChange(name: name, before: before, after: document, coalescingKey: coalescingKey)
         } else {
-            registerSettingChange(name: name, oldValue: previous, newValue: Optional(timeline)) { model, value in
+            registerSettingChange(name: name, oldValue: previous, newValue: Optional(timeline), coalescingKey: coalescingKey,
+                                  persistentPayload: .setting(.audioTimeline(previous, timeline))) { model, value in
                 model.audioTimeline = value
             }
         }
+        let workspaceBefore = projectWorkspaceState()
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressUndoRegistration = true
         rangeEnd = min(max(rangeEnd, timeline.duration), AudioTimeline.maximumDuration)
+        suppressUndoRegistration = wasSuppressingUndo
+        registerWorkspaceChange(name: "Adjust Selected Range", before: workspaceBefore, after: projectWorkspaceState(),
+                                coalescingKey: "workspace-range-end", includeNoop: true)
+        try undoHistory.commitTransaction(transaction)
+        persistProjectUndoHistory()
+        refreshUndoPresentation()
         resetPlayer(); scheduleProjectAutosave()
     }
 
-    private func mutateTrack(_ id: UUID, name: String, operation: (inout AudioTrack) -> Void) {
+    private func mutateTrack(
+        _ id: UUID,
+        name: String,
+        coalescingKey: String? = nil,
+        operation: (inout AudioTrack) -> Void
+    ) {
         guard var timeline = audioTimeline, let index = timeline.tracks.firstIndex(where: { $0.id == id }) else { return }
         operation(&timeline.tracks[index])
-        do { try commitTimeline(timeline, name: name) } catch { show(error) }
+        do { try commitTimeline(timeline, name: name, coalescingKey: coalescingKey) } catch { show(error) }
     }
 
-    private func mutateSelectedClip(name: String, invalidatesTranscript: Bool = false,
-                                    operation: (inout AudioClip) -> Void) {
+    private func mutateSelectedClip(
+        name: String,
+        coalescingKey: String? = nil,
+        transcriptMutation: ((inout TranscriptDocument, UUID) -> Void)? = nil,
+        operation: (inout AudioClip) -> Void
+    ) {
         guard var timeline = audioTimeline, let trackID = selectedAudioTrackID, let clipID = selectedAudioClipID,
               let trackIndex = timeline.tracks.firstIndex(where: { $0.id == trackID }),
               let clipIndex = timeline.tracks[trackIndex].clips.firstIndex(where: { $0.id == clipID }) else { return }
         operation(&timeline.tracks[trackIndex].clips[clipIndex])
         do {
-            try commitTimeline(timeline, name: name)
-            if invalidatesTranscript, var document = currentDocument {
-                document = AudioTranscriptSynchronizer.markingStale(in: document, clipID: clipID)
-                document.audioTimeline = timeline; persist(document)
-            }
+            try commitTimeline(timeline, name: name, coalescingKey: coalescingKey) { document in transcriptMutation?(&document, clipID) }
         } catch { show(error) }
     }
 
@@ -2757,14 +4571,33 @@ final class AppModel: ObservableObject {
         guard let store = transcriptStore, let document = currentDocument else { return }
         let workspace = projectWorkspaceState()
         let projectURL = currentProjectURL
+        let mediaAdditions: (sourceIDs: Set<UUID>, urls: [UUID: URL])
+        do { mediaAdditions = try projectMediaAdditions(for: document) }
+        catch { show(error); return }
+        let undoHistoryState = projectURL == nil ? nil : documentHistory(for: document.id).persistentStateSnapshot()
+        pendingProjectSave?.cancel()
         isProjectSaving = true
         Task { [weak self] in
             do {
+                let undoHistoryData: Data?
+                if let undoHistoryState {
+                    undoHistoryData = try await Task.detached(priority: .utility) {
+                        try encodePersistentUndoHistory(undoHistoryState)
+                    }.value
+                } else {
+                    undoHistoryData = nil
+                }
                 try await Task.detached(priority: .userInitiated) {
                     try store.save(document)
-                    if let projectURL { try WhisperBridgeProjectStore.update(document: document, workspace: workspace, at: projectURL) }
                 }.value
                 guard let self else { return }
+                if let projectURL {
+                    _ = try await projectWriter.update(document: document, workspace: workspace, url: projectURL,
+                                                       additionalMediaURLs: mediaAdditions.urls,
+                                                       additionalMediaSourceIDs: mediaAdditions.sourceIDs,
+                                                       undoHistoryData: undoHistoryData ?? Data())
+                    projectMediaSourceIDs.formUnion(mediaAdditions.sourceIDs)
+                }
                 isProjectSaving = false
                 clearCurrentEntry()
                 refreshLibrary()
@@ -2778,6 +4611,10 @@ final class AppModel: ObservableObject {
 
     private func revertAndCloseCurrentEntry(afterClose: (() -> Void)?) {
         guard let store = transcriptStore, let snapshot = librarySessionSnapshot else { return }
+        let mediaAdditions: (sourceIDs: Set<UUID>, urls: [UUID: URL])
+        do { mediaAdditions = try projectMediaAdditions(for: snapshot.document) }
+        catch { show(error); return }
+        pendingProjectSave?.cancel()
         isProjectSaving = true
         Task { [weak self] in
             do {
@@ -2785,11 +4622,15 @@ final class AppModel: ObservableObject {
                     try store.save(snapshot.document)
                     try store.rename(id: snapshot.document.id, to: snapshot.libraryName)
                     try store.setFavorite(snapshot.isFavorite, for: snapshot.document.id)
-                    if let projectURL = snapshot.projectURL {
-                        try WhisperBridgeProjectStore.update(document: snapshot.document, workspace: snapshot.workspace, at: projectURL)
-                    }
                 }.value
                 guard let self else { return }
+                if let projectURL = snapshot.projectURL {
+                    _ = try await projectWriter.update(document: snapshot.document, workspace: snapshot.workspace, url: projectURL,
+                                                       additionalMediaURLs: mediaAdditions.urls,
+                                                       additionalMediaSourceIDs: mediaAdditions.sourceIDs,
+                                                       undoHistoryData: Data())
+                    projectMediaSourceIDs.formUnion(mediaAdditions.sourceIDs)
+                }
                 isProjectSaving = false
                 clearCurrentEntry()
                 refreshLibrary()
@@ -2802,6 +4643,9 @@ final class AppModel: ObservableObject {
     }
 
     private func clearCurrentEntry() {
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressUndoRegistration = true
+        defer { suppressUndoRegistration = wasSuppressingUndo }
         pendingEditSave?.cancel()
         pendingProjectSave?.cancel()
         resetPlayer()
@@ -2815,6 +4659,8 @@ final class AppModel: ObservableObject {
         currentDocument = nil
         currentProjectURL = nil
         isProjectDirty = false
+        clearProjectMediaState()
+        Task { await projectWriter.clear() }
         selectedSegmentIDs = []
         selectedLibraryIDs = []
         waveformSamples = []
@@ -2827,6 +4673,13 @@ final class AppModel: ObservableObject {
     }
 
     private func applyProject(_ snapshot: WhisperBridgeProjectSnapshot) {
+        let wasSuppressingUndo = suppressUndoRegistration
+        suppressProjectAutosave = true
+        suppressUndoRegistration = true
+        defer {
+            suppressUndoRegistration = wasSuppressingUndo
+            suppressProjectAutosave = false
+        }
         resetPlayer()
         let document = snapshot.document
         currentDocument = document
@@ -2838,7 +4691,10 @@ final class AppModel: ObservableObject {
         selection = primaryAssetID.flatMap { try? transcriptStore?.audioURL(assetID: $0) }.flatMap { $0 }.flatMap { url in
             try? AudioSelection(url: url, displayName: document.sourceFilename, byteCount: Int64(url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0), duration: document.duration)
         }
-        if let selection { loadWaveform(for: selection) } else { waveformSamples = [] }
+        if let selection {
+            loadWaveform(for: selection)
+            refreshAudioInputChannelInfo(for: selection, documentID: document.id)
+        } else { waveformSamples = [] }
         let workspace = snapshot.workspace
         playbackSpeed = workspace.playbackSpeed
         playbackTime = workspace.playbackTime
@@ -2848,6 +4704,7 @@ final class AppModel: ObservableObject {
         compactMode = workspace.compactMode
         hideFillers = workspace.hideFillers
         transcriptSearchOptions = workspace.searchOptions
+        transcriptSearchText = workspace.transcriptSearchText
         transcriptFilterState = workspace.filterState
         transcriptSortDescriptor = workspace.sortDescriptor
         selectedAudioTrackID = workspace.selectedAudioTrackID ?? document.audioTimeline?.tracks.first?.id
@@ -2858,32 +4715,67 @@ final class AppModel: ObservableObject {
         diarizationEnabled = workspace.diarizationEnabled
         timestampGranularity = document.timestampGranularity
         decodingOptions = document.decodingOptions
+        missingProjectMediaSourceIDs = snapshot.missingMediaSourceIDs
+        missingLinkedProjectMediaSourceIDs = snapshot.missingLinkedMediaSourceIDs
+        projectMediaAssetIDs = snapshot.mediaAssetIDs
+        projectMediaSourceIDs = snapshot.mediaSourceIDs
+        projectMediaStorage = snapshot.mediaStorage
+        restoreProjectUndoHistory(snapshot.undoHistoryData, documentID: document.id)
         phase = .review
         scheduleTranscriptQueryUpdate(immediate: true)
     }
 
-    private func scheduleProjectAutosave(immediate: Bool = false) {
-        guard let url = currentProjectURL, let document = currentDocument else { return }
+    private func scheduleProjectAutosave(immediate: Bool = false, checkpoint: Bool = false) {
+        guard !suppressProjectAutosave, let url = currentProjectURL, let document = currentDocument else { return }
         isProjectDirty = true
         projectRevision += 1
         let revision = projectRevision
         let workspace = projectWorkspaceState()
         pendingProjectSave?.cancel()
+        let mediaAdditions: (sourceIDs: Set<UUID>, urls: [UUID: URL])
+        do { mediaAdditions = try projectMediaAdditions(for: document) }
+        catch {
+            pendingProjectSave = nil
+            isProjectDirty = true
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            return
+        }
         pendingProjectSave = Task { [weak self] in
             if !immediate { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled, let self else { return }
             isProjectSaving = true
             let diagnosticID = beginDiagnostic(.projectPersistence, stage: .projectSave)
             do {
-                try await projectWriter.update(document: document, workspace: workspace, url: url)
-                if revision == projectRevision { isProjectDirty = false }
+                let undoHistoryState = documentHistory(for: document.id).persistentStateSnapshot()
+                let undoHistoryData: Data?
+                if let undoHistoryState {
+                    undoHistoryData = try await Task.detached(priority: .utility) {
+                        try encodePersistentUndoHistory(undoHistoryState)
+                    }.value
+                } else {
+                    undoHistoryData = nil
+                }
+                guard !Task.isCancelled else { return }
+                let savedRevision = try await projectWriter.update(document: document, workspace: workspace, url: url,
+                                                                  checkpoint: checkpoint,
+                                                                  additionalMediaURLs: mediaAdditions.urls,
+                                                                  additionalMediaSourceIDs: mediaAdditions.sourceIDs,
+                                                                  undoHistoryData: undoHistoryData ?? Data())
+                _ = savedRevision
+                projectMediaSourceIDs.formUnion(mediaAdditions.sourceIDs)
+                if revision == projectRevision {
+                    isProjectDirty = false
+                    pendingProjectSave = nil
+                }
                 isProjectSaving = false
                 finishDiagnostic(diagnosticID, component: .projectPersistence, stage: .projectSave, outcome: .succeeded)
             } catch {
                 isProjectSaving = false
+                if revision == projectRevision { pendingProjectSave = nil }
                 isProjectDirty = true
                 finishDiagnostic(diagnosticID, component: .projectPersistence, stage: .projectSave, outcome: .failed, error: .storageFailed)
-                errorMessage = "The project could not be autosaved. Your transcript remains in the local library."
+                errorMessage = (error as? LocalizedError)?.errorDescription
+                    ?? "The project could not be autosaved. Your transcript remains in the local library."
             }
         }
     }
@@ -2899,17 +4791,34 @@ final class AppModel: ObservableObject {
     }
 
     func closeWorkspace() {
+        let needsFinalProjectSave = currentProjectURL != nil && currentDocument != nil
+            && (isProjectDirty || pendingProjectSave != nil)
+        if needsFinalProjectSave {
+            pendingProjectSave?.cancel()
+            scheduleProjectAutosave(immediate: true)
+            let finalSave = pendingProjectSave
+            Task { [self] in
+                await finalSave?.value
+                releaseProjectScope()
+                await projectWriter.clear()
+            }
+        } else {
+            pendingProjectSave?.cancel()
+            releaseProjectScope()
+            Task { await projectWriter.clear() }
+        }
         transcriptionCancellation?.cancel()
         workTask?.cancel()
         batchTask?.cancel()
         batchCancellation?.cancel()
+        stopWatchingImportFolder(clearBookmark: false)
         waveformTask?.cancel()
+        for load in timelineWaveformLoads.values { load.task.cancel() }
+        timelineWaveformLoads.removeAll()
         pendingEditSave?.cancel()
-        pendingProjectSave?.cancel()
         persistBatchQueue()
         resetPlayer()
         releaseCurrentScope()
-        releaseProjectScope()
     }
 
     func playPause() {
@@ -2979,12 +4888,30 @@ final class AppModel: ObservableObject {
         return result
     }
 
+    private func refreshAudioInputChannelInfo(for selection: AudioSelection, documentID: UUID) {
+        let decoder = self.decoder
+        let url = selection.url
+        Task { [weak self] in
+            let inspected = try? await Task.detached(priority: .utility) {
+                try await decoder.inspect(url)
+            }.value
+            guard let self, let inspected,
+                  self.currentDocument?.id == documentID,
+                  self.selection?.url == url else { return }
+            self.selection = inspected
+        }
+    }
+
     private func loadWaveform(for selection: AudioSelection) {
         waveformTask?.cancel()
         waveformSamples = []
         waveformTask = Task { [weak self] in
             guard let self else { return }
-            let assetKey = audioTimeline?.sources.first(where: { $0.displayName == selection.displayName })?.assetID ?? selection.url.path
+            let matchingSource = audioTimeline?.sources.first { source in
+                guard let timeline = audioTimeline else { return false }
+                return timelineSourceURL(for: source, in: timeline) == selection.url
+            }
+            let assetKey = matchingSource?.assetID ?? selection.url.standardizedFileURL.path
             let key = WaveformTileCache.Key(assetID: assetKey, startBin: 0, binCount: 384, resolution: 1)
             if let cached = await waveformTileCache.value(for: key) {
                 guard !Task.isCancelled, self.selection?.url == selection.url else { return }
@@ -2998,11 +4925,158 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func requestTimelineWaveform(sourceID: UUID) {
+        guard let timeline = audioTimeline,
+              let source = timeline.sources.first(where: { $0.id == sourceID }) else { return }
+        guard let identity = timelineWaveformIdentity(for: source, in: timeline) else {
+            timelineWaveformUnavailableIDs.insert(sourceID)
+            timelineWaveformUnavailableIdentities[sourceID] = "missing:\(sourceID)"
+            return
+        }
+        guard let url = timelineSourceURL(for: source, in: timeline) else {
+            timelineWaveformUnavailableIDs.insert(sourceID)
+            timelineWaveformUnavailableIdentities[sourceID] = identity
+            return
+        }
+
+        if timelineWaveformSampleIdentities[sourceID] == identity,
+           timelineWaveformSamples[sourceID] != nil { return }
+        if let load = timelineWaveformLoads[sourceID], load.identity == identity { return }
+        timelineWaveformLoads[sourceID]?.task.cancel()
+        timelineWaveformUnavailableIDs.remove(sourceID)
+        timelineWaveformUnavailableIdentities.removeValue(forKey: sourceID)
+
+        let cacheKey = WaveformTileCache.Key(assetID: identity, startBin: 0, binCount: 384, resolution: 1)
+        let generation = UUID()
+        let decoder = self.decoder
+        let cache = waveformTileCache
+        let task = Task { [weak self] in
+            var didLoadSamples = false
+            defer {
+                if self?.timelineWaveformLoads[sourceID]?.generation == generation {
+                    self?.timelineWaveformLoads.removeValue(forKey: sourceID)
+                    if didLoadSamples {
+                        self?.timelineWaveformUnavailableIDs.remove(sourceID)
+                        self?.timelineWaveformUnavailableIdentities.removeValue(forKey: sourceID)
+                    } else if !Task.isCancelled,
+                              self?.timelineWaveformIdentity(for: sourceID) == identity {
+                        self?.timelineWaveformUnavailableIDs.insert(sourceID)
+                        self?.timelineWaveformUnavailableIdentities[sourceID] = identity
+                    }
+                }
+            }
+
+            if let cached = await cache.value(for: cacheKey) {
+                guard let self, !Task.isCancelled,
+                      self.timelineWaveformLoads[sourceID]?.generation == generation,
+                      self.timelineWaveformIdentity(for: sourceID) == identity else { return }
+                self.timelineWaveformSamples[sourceID] = cached
+                self.timelineWaveformSampleIdentities[sourceID] = identity
+                didLoadSamples = true
+                return
+            }
+
+            let audioSelection: AudioSelection
+            if let currentSelection = self?.selection, currentSelection.url == url {
+                audioSelection = currentSelection
+            } else {
+                let inspection = Task.detached(priority: .utility) {
+                    try await decoder.inspect(url)
+                }
+                guard let inspected = try? await inspection.value else { return }
+                audioSelection = inspected
+            }
+            guard let samples = try? await decoder.waveform(audioSelection, binCount: 384),
+                  !Task.isCancelled else { return }
+            await cache.insert(samples, for: cacheKey)
+
+            guard let self, !Task.isCancelled,
+                  self.timelineWaveformLoads[sourceID]?.generation == generation,
+                  self.timelineWaveformIdentity(for: sourceID) == identity else { return }
+            self.timelineWaveformSamples[sourceID] = samples
+            self.timelineWaveformSampleIdentities[sourceID] = identity
+            didLoadSamples = true
+        }
+        timelineWaveformLoads[sourceID] = TimelineWaveformLoad(
+            generation: generation,
+            identity: identity,
+            task: task
+        )
+    }
+
+    private func timelineWaveformIdentity(for sourceID: UUID) -> String? {
+        guard let timeline = audioTimeline,
+              let source = timeline.sources.first(where: { $0.id == sourceID }) else { return nil }
+        return timelineWaveformIdentity(for: source, in: timeline)
+    }
+
+    private func timelineWaveformIdentity(for source: AudioSource, in timeline: AudioTimeline) -> String? {
+        if let assetID = source.assetID { return assetID }
+        guard timeline.sources.count == 1, let selection else { return nil }
+        return selection.url.standardizedFileURL.path
+    }
+
+    private func timelineSourceURL(for source: AudioSource, in timeline: AudioTimeline) -> URL? {
+        if let assetID = source.assetID {
+            return try? transcriptStore?.audioURL(assetID: assetID)
+        }
+        guard timeline.sources.count == 1,
+              let selection,
+              selection.displayName == source.displayName else { return nil }
+        return selection.url
+    }
+
+    private func reconcileTimelineWaveforms() {
+        guard let timeline = audioTimeline else {
+            for load in timelineWaveformLoads.values { load.task.cancel() }
+            timelineWaveformLoads.removeAll()
+            timelineWaveformSamples.removeAll()
+            timelineWaveformSampleIdentities.removeAll()
+            timelineWaveformUnavailableIDs.removeAll()
+            timelineWaveformUnavailableIdentities.removeAll()
+            return
+        }
+
+        var identities: [UUID: String] = [:]
+        for source in timeline.sources {
+            if let identity = timelineWaveformIdentity(for: source, in: timeline) {
+                identities[source.id] = identity
+            }
+        }
+        let staleLoads = timelineWaveformLoads.keys.filter { id in
+            timelineWaveformLoads[id].map { identities[id] != $0.identity } ?? true
+        }
+        for id in staleLoads {
+            timelineWaveformLoads[id]?.task.cancel()
+            timelineWaveformLoads.removeValue(forKey: id)
+        }
+        let staleSamples = timelineWaveformSamples.keys.filter { id in
+            guard let identity = identities[id] else { return true }
+            return timelineWaveformSampleIdentities[id] != identity
+        }
+        for id in staleSamples {
+            timelineWaveformSamples.removeValue(forKey: id)
+            timelineWaveformSampleIdentities.removeValue(forKey: id)
+        }
+        let staleUnavailable = timelineWaveformUnavailableIDs.filter { id in
+            guard let identity = identities[id] else { return true }
+            return timelineWaveformUnavailableIdentities[id] != identity
+        }
+        for id in staleUnavailable {
+            timelineWaveformUnavailableIDs.remove(id)
+            timelineWaveformUnavailableIdentities.removeValue(forKey: id)
+        }
+    }
+
     func resetTranscript() {
         let structuredDirty = currentDocument?.segments.contains { $0.editedText != $0.rawText || $0.isDeleted || $0.fillersHidden } == true
         guard transcript?.isDirty == true || structuredDirty else { return }
         guard confirmDiscard(title: "Reset your edits?", detail: "This restores Whisper’s original transcript.") else { return }
         if currentDocument != nil {
+            let transaction = undoHistory.beginTransaction(
+                name: "Reset Transcript Edits",
+                scope: currentDocument.map { StudioUndoScope.document($0.id) }
+            )
             mutateDocument("Reset Transcript Edits") { document in
                 for index in document.segments.indices {
                     document.segments[index].editedText = document.segments[index].rawText
@@ -3011,6 +5085,11 @@ final class AppModel: ObservableObject {
                 }
             }
             hideFillers = false
+            do {
+                try undoHistory.commitTransaction(transaction)
+                persistProjectUndoHistory()
+                refreshUndoPresentation()
+            } catch { show(error) }
         } else if var current = transcript {
             current.editedText = current.rawText
             transcript = current
@@ -3028,6 +5107,8 @@ final class AppModel: ObservableObject {
         releaseProjectScope()
         currentProjectURL = nil
         isProjectDirty = false
+        clearProjectMediaState()
+        Task { await projectWriter.clear() }
         selectedSegmentIDs = []
         progress = 0
         phase = isModelInstalled ? .ready : .needsModel
@@ -3194,6 +5275,14 @@ final class AppModel: ObservableObject {
         if hasProjectScopedAccess { projectScopedURL?.stopAccessingSecurityScopedResource() }
         projectScopedURL = nil
         hasProjectScopedAccess = false
+    }
+
+    private func clearProjectMediaState() {
+        missingProjectMediaSourceIDs = []
+        missingLinkedProjectMediaSourceIDs = []
+        projectMediaAssetIDs = [:]
+        projectMediaSourceIDs = []
+        projectMediaStorage = .embedded
     }
 
     private func resetPlayer() {

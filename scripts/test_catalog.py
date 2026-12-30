@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACTS = ROOT / ".codex-artifacts"
+ARTIFACTS = ROOT / ".build-artifacts"
 
 
 @dataclass(frozen=True)
@@ -28,8 +28,14 @@ GROUPS: dict[str, Group] = {
     "domain-unit": Group(("WhisperBridgeTests/DomainTests",)),
     "undo-unit": Group((
         "WhisperBridgeTests/DomainTests/testUndoHistoryCoalescesAndPreservesRedo",
+        "WhisperBridgeTests/DomainTests/testUndoHistoryCoalescesPersistentPayloadFromFirstBeforeToLatestAfter",
         "WhisperBridgeTests/DomainTests/testUndoHistoryKeepsFailedEntryAndClearsRedoAfterNewWork",
         "WhisperBridgeTests/DomainTests/testUndoHistoryEnforcesEntryAndCostLimits",
+        "WhisperBridgeTests/DomainTests/testUndoHistoryBudgetIncludesRedoAndSerializedPayloadBytes",
+        "WhisperBridgeTests/DomainTests/testUndoHistoryDropsEntriesWithUntrustedOverflowingCosts",
+        "WhisperBridgeTests/DomainTests/testUndoRedoHistoryCanBeSerializedAndRestored",
+        "WhisperBridgeTests/DomainTests/testUndoTransactionGroupsActionsAndSerializesOperationsInOrder",
+        "WhisperBridgeTests/DomainTests/testUndoTransactionRestoresStateWhenUndoStepFails",
     )),
     "audio-unit": Group(("WhisperBridgeTests/AudioDecoderTests",)),
     "audio-editing-unit": Group(("WhisperBridgeTests/AudioEditingTests",)),
@@ -147,6 +153,47 @@ def _value(item: object, key: str) -> str | None:
 def _test_leaves(item: object) -> list[dict[str, object]]:
     leaves: list[dict[str, object]] = []
     if isinstance(item, dict):
+        if item.get("runner") == "node:test" and item.get("selector") == "plugin:test":
+            total = item.get("testCount")
+            passed = item.get("passed")
+            failed = item.get("failed")
+            skipped = item.get("skipped")
+            unexpected = item.get("unexpected")
+            unrun = item.get("unrun")
+            valid_counts = all(isinstance(value, int) and value >= 0 for value in (total, passed, failed, skipped))
+            valid_completion = all(isinstance(value, int) and value >= 0 for value in (unexpected, unrun))
+            complete = (
+                valid_counts and valid_completion and total > 0
+                and passed + failed + skipped == total
+                and unexpected == 0 and unrun == 0
+            )
+            status = "Success" if complete and failed == 0 else "Failure"
+            duration = item.get("durationSeconds")
+            if not isinstance(duration, (int, float)):
+                duration = 0.0
+            leaves.append({
+                "identifierURL": "node://WhisperBridge/plugin:test",
+                "identifier": "plugin:test",
+                "status": status if complete else "Unknown",
+                "duration": float(duration),
+            })
+        if item.get("nodeType") == "Test Case" and isinstance(item.get("nodeIdentifierURL"), str):
+            result = item.get("result")
+            status = {
+                "Passed": "Success",
+                "Failed": "Failure",
+                "Skipped": "Skipped",
+                "Expected Failure": "Expected Failure",
+            }.get(result, str(result or "Unknown"))
+            duration = item.get("durationInSeconds")
+            if not isinstance(duration, (int, float)):
+                duration = 0.0
+            leaves.append({
+                "identifierURL": item["nodeIdentifierURL"],
+                "identifier": item.get("nodeIdentifier") or item.get("name") or item["nodeIdentifierURL"],
+                "status": status,
+                "duration": float(duration),
+            })
         if isinstance(item.get("status"), str) and isinstance(item.get("identifierURL"), str):
             leaves.append({
                 "identifierURL": item["identifierURL"],
@@ -172,6 +219,31 @@ def _test_leaves(item: object) -> list[dict[str, object]]:
     return leaves
 
 
+def _failed_ui_runner_bundles(item: object) -> set[str]:
+    bundles: set[str] = set()
+
+    def visit(node: object, bundle: str | None = None) -> None:
+        if isinstance(node, dict):
+            if node.get("nodeType") == "UI test bundle":
+                bundle = node.get("name") if isinstance(node.get("name"), str) else None
+            if (
+                bundle
+                and node.get("nodeType") == "Test Case"
+                and node.get("result") == "Failed"
+                and not isinstance(node.get("nodeIdentifierURL"), str)
+                and "Runner" in str(node.get("name", ""))
+            ):
+                bundles.add(bundle)
+            for value in node.values():
+                visit(value, bundle)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value, bundle)
+
+    visit(item)
+    return bundles
+
+
 def summarize(args: argparse.Namespace) -> int:
     sources = [Path(result).resolve() for result in args.result]
     if any(ROOT not in source.parents or not source.is_file() for source in sources):
@@ -184,14 +256,29 @@ def summarize(args: argparse.Namespace) -> int:
     )
     attempts: dict[str, list[dict[str, object]]] = {}
     for source in sources:
-        for leaf in _test_leaves(json.loads(source.read_text())):
+        report = json.loads(source.read_text())
+        for leaf in _test_leaves(report):
             attempt = dict(leaf)
             attempt["result"] = str(source.relative_to(ROOT))
             attempts.setdefault(str(leaf["identifierURL"]), []).append(attempt)
+        for bundle in _failed_ui_runner_bundles(report):
+            for selector in selectors:
+                if selector.split("/", 1)[0] != bundle:
+                    continue
+                identifier_url = f"node://WhisperBridge/{selector}"
+                attempts.setdefault(identifier_url, []).append({
+                    "identifierURL": identifier_url,
+                    "identifier": f"{selector} (UI test runner bootstrap failure)",
+                    "status": "Failure",
+                    "duration": 0.0,
+                    "result": str(source.relative_to(ROOT)),
+                })
     leaves = [history[-1] for history in attempts.values()]
 
     def leaf_selector(leaf: dict[str, object]) -> str:
         url = str(leaf["identifierURL"])
+        if url.startswith("node://WhisperBridge/"):
+            return url.removeprefix("node://WhisperBridge/")
         marker = "/WhisperBridge/"
         path = url.split(marker, 1)[-1]
         parts = [part for part in path.split("/") if part and part not in {"Selected%20tests"} and not part.endswith(".xctest")]

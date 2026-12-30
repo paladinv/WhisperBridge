@@ -31,11 +31,36 @@ struct AudioSelection: Equatable, Sendable {
     let displayName: String
     let byteCount: Int64
     let duration: TimeInterval
+    let channelCount: Int
+
+    init(url: URL, displayName: String, byteCount: Int64, duration: TimeInterval, channelCount: Int = 1) {
+        self.url = url
+        self.displayName = displayName
+        self.byteCount = byteCount
+        self.duration = duration
+        self.channelCount = max(1, channelCount)
+    }
 
     var detail: String {
         let size = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
         let seconds = Int(duration.rounded())
         return "\(size) · \(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+enum AudioInputChannel: String, Codable, CaseIterable, Identifiable, Sendable {
+    case mix
+    case left
+    case right
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .mix: "Mix channels"
+        case .left: "Left channel"
+        case .right: "Right channel"
+        }
     }
 }
 
@@ -47,7 +72,7 @@ struct Transcript: Equatable, Sendable {
     var isDirty: Bool { editedText != rawText }
 }
 
-enum LanguageOption: String, CaseIterable, Identifiable, Sendable {
+enum LanguageOption: String, CaseIterable, Identifiable, Codable, Sendable {
     case auto
     case english = "en"
     case french = "fr"
@@ -225,43 +250,257 @@ struct BatchQueueArchive: Codable {
 /// A small, app-owned undo stack. Entries carry semantic inverse operations
 /// instead of retaining whole workspace snapshots, so large transcripts do not
 /// become progressively more expensive as history grows.
+enum StudioUndoScope: Codable, Equatable, Sendable {
+    case document(UUID)
+    case library
+    case application
+    case workspace(UUID?)
+}
+
+struct StudioUndoPersistentEntry: Codable, Sendable {
+    var id: UUID? = nil
+    var sequence: UInt64? = nil
+    var scope: StudioUndoScope? = nil
+    var affectedIDs: Set<UUID>? = nil
+    var name: String
+    var cost: Int
+    var payload: Data
+}
+
+struct StudioUndoPersistentState: Codable, Sendable {
+    var undo: [StudioUndoPersistentEntry]
+    var redo: [StudioUndoPersistentEntry]
+}
+
+struct StudioUndoPayloadArchive: Codable, Sendable {
+    static let currentVersion = 1
+
+    var version: Int
+    var operations: [Data]
+
+    init(operations: [Data]) {
+        version = Self.currentVersion
+        self.operations = operations
+    }
+}
+
+enum StudioUndoHistoryError: Error, Equatable {
+    case invalidTransactionOrder
+}
+
+func encodePersistentUndoHistory(_ state: StudioUndoPersistentState?) throws -> Data? {
+    guard let state else { return nil }
+    return try JSONEncoder().encode(state)
+}
+
 @MainActor
 final class StudioUndoHistory {
+    typealias PersistentEntry = StudioUndoPersistentEntry
+    typealias PersistentState = StudioUndoPersistentState
+
     struct Entry {
+        var id = UUID()
+        var sequence: UInt64 = 0
+        var scope: StudioUndoScope? = nil
+        var affectedIDs: Set<UUID> = []
         var name: String
         var cost: Int
         var coalescingKey: String?
+        var persistentPayload: Data? = nil
+        var mergePersistentPayload: (@MainActor (Data, Data) -> Data?)? = nil
         var undo: @MainActor () async throws -> Void
         var redo: @MainActor () async throws -> Void
+    }
+
+    private struct Transaction {
+        let id: UUID
+        let name: String
+        let scope: StudioUndoScope?
+        let coalescingKey: String?
+        let mergePersistentPayload: (@MainActor (Data, Data) -> Data?)?
+        var entries: [Entry] = []
     }
 
     private(set) var undoEntries: [Entry] = []
     private(set) var redoEntries: [Entry] = []
     let maximumEntries: Int
     let maximumCost: Int
+    private var nextSequence: UInt64 = 0
+    private var mutationGeneration: UInt64 = 0
+    private var isExecuting = false
+    private var transactions: [Transaction] = []
 
-    init(maximumEntries: Int = 100, maximumCost: Int = 64 * 1_024 * 1_024) {
+    init(maximumEntries: Int = 100, maximumCost: Int = 40 * 1_024 * 1_024) {
         self.maximumEntries = maximumEntries
         self.maximumCost = maximumCost
     }
 
-    var canUndo: Bool { !undoEntries.isEmpty }
-    var canRedo: Bool { !redoEntries.isEmpty }
+    var canUndo: Bool { !isExecuting && transactions.isEmpty && !undoEntries.isEmpty }
+    var canRedo: Bool { !isExecuting && transactions.isEmpty && !redoEntries.isEmpty }
     var undoName: String? { undoEntries.last?.name }
     var redoName: String? { redoEntries.last?.name }
-    var estimatedCost: Int { undoEntries.reduce(0) { $0 + $1.cost } }
-
-    func register(_ entry: Entry) {
-        if let key = entry.coalescingKey,
-           undoEntries.last?.coalescingKey == key {
-            undoEntries[undoEntries.count - 1].name = entry.name
-            undoEntries[undoEntries.count - 1].cost = entry.cost
-            undoEntries[undoEntries.count - 1].redo = entry.redo
-        } else {
-            undoEntries.append(entry)
+    var undoScope: StudioUndoScope? { undoEntries.last?.scope }
+    var redoScope: StudioUndoScope? { redoEntries.last?.scope }
+    var estimatedCost: Int {
+        func addSaturating(_ total: Int, _ cost: Int) -> Int {
+            let (sum, overflow) = total.addingReportingOverflow(max(0, cost))
+            return overflow ? .max : sum
         }
+        let undoCost = undoEntries.reduce(0) { addSaturating($0, $1.cost) }
+        return redoEntries.reduce(undoCost) { addSaturating($0, $1.cost) }
+    }
+
+    func register(_ originalEntry: Entry) {
+        var entry = originalEntry
+        entry.cost = max(max(0, entry.cost), entry.persistentPayload?.count ?? 0)
+        if !transactions.isEmpty {
+            transactions[transactions.count - 1].entries.append(entry)
+            return
+        }
+
+        appendCommitted(entry)
+    }
+
+    @discardableResult
+    func beginTransaction(
+        name: String,
+        scope: StudioUndoScope? = nil,
+        coalescingKey: String? = nil,
+        mergePersistentPayload: (@MainActor (Data, Data) -> Data?)? = nil
+    ) -> UUID {
+        let id = UUID()
+        transactions.append(Transaction(id: id, name: name, scope: scope, coalescingKey: coalescingKey,
+                                        mergePersistentPayload: mergePersistentPayload))
+        return id
+    }
+
+    func commitTransaction(_ id: UUID) throws {
+        guard let transaction = transactions.last, transaction.id == id else {
+            throw StudioUndoHistoryError.invalidTransactionOrder
+        }
+        transactions.removeLast()
+        guard !transaction.entries.isEmpty else { return }
+        let entry = makeTransactionEntry(transaction)
+        if !transactions.isEmpty {
+            transactions[transactions.count - 1].entries.append(entry)
+        } else {
+            appendCommitted(entry)
+        }
+    }
+
+    func cancelTransaction(_ id: UUID) async throws {
+        guard let transaction = transactions.last, transaction.id == id else {
+            throw StudioUndoHistoryError.invalidTransactionOrder
+        }
+        transactions.removeLast()
+        var undone: [Entry] = []
+        do {
+            for entry in transaction.entries.reversed() {
+                try await entry.undo()
+                undone.append(entry)
+            }
+        } catch {
+            for entry in undone.reversed() { try? await entry.redo() }
+            throw error
+        }
+    }
+
+    private func appendCommitted(_ entry: Entry) {
+        var wasCoalesced = false
+        if let key = entry.coalescingKey, let previous = undoEntries.last,
+           previous.coalescingKey == key, previous.scope == entry.scope {
+            let mergeResult = coalescedPayload(previous: previous, next: entry)
+            if mergeResult.canCoalesce {
+                let index = undoEntries.count - 1
+                undoEntries[index].name = entry.name
+                undoEntries[index].cost = max(max(undoEntries[index].cost, entry.cost), mergeResult.payload?.count ?? 0)
+                undoEntries[index].affectedIDs.formUnion(entry.affectedIDs)
+                undoEntries[index].persistentPayload = mergeResult.payload
+                undoEntries[index].redo = entry.redo
+                wasCoalesced = true
+            }
+        }
+        if !wasCoalesced {
+            nextSequence &+= 1
+            var sequenced = entry
+            sequenced.sequence = nextSequence
+            undoEntries.append(sequenced)
+        }
+        mutationGeneration &+= 1
         redoEntries.removeAll(keepingCapacity: true)
         trim()
+    }
+
+    private func coalescedPayload(previous: Entry, next: Entry) -> (canCoalesce: Bool, payload: Data?) {
+        switch (previous.persistentPayload, next.persistentPayload) {
+        case (nil, nil): return (true, nil)
+        case let (first?, latest?):
+            guard let merge = previous.mergePersistentPayload,
+                  let merged = merge(first, latest) else { return (false, nil) }
+            return (true, merged)
+        default: return (false, nil)
+        }
+    }
+
+    private func makeTransactionEntry(_ transaction: Transaction) -> Entry {
+        let entries = transaction.entries
+        let payload: Data?
+        if entries.allSatisfy({ $0.persistentPayload != nil }) {
+            var operations: [Data] = []
+            for item in entries {
+                guard let bytes = item.persistentPayload else { continue }
+                if let archive = try? JSONDecoder().decode(StudioUndoPayloadArchive.self, from: bytes),
+                   archive.version == StudioUndoPayloadArchive.currentVersion {
+                    operations.append(contentsOf: archive.operations)
+                } else {
+                    operations.append(bytes)
+                }
+            }
+            payload = try? JSONEncoder().encode(StudioUndoPayloadArchive(operations: operations))
+        } else {
+            payload = nil
+        }
+
+        let cost = entries.reduce(0) { total, item in
+            let (sum, overflow) = total.addingReportingOverflow(max(0, item.cost))
+            return overflow ? .max : sum
+        }
+        let affectedIDs = entries.reduce(into: Set<UUID>()) { $0.formUnion($1.affectedIDs) }
+        let mergePayload = transaction.mergePersistentPayload
+            ?? (entries.count == 1 ? entries[0].mergePersistentPayload : nil)
+        return Entry(
+            scope: transaction.scope,
+            affectedIDs: affectedIDs,
+            name: transaction.name,
+            cost: max(cost, payload?.count ?? 0),
+            coalescingKey: transaction.coalescingKey,
+            persistentPayload: payload,
+            mergePersistentPayload: mergePayload,
+            undo: {
+                var undone: [Entry] = []
+                do {
+                    for item in entries.reversed() {
+                        try await item.undo()
+                        undone.append(item)
+                    }
+                } catch {
+                    for item in undone.reversed() { try? await item.redo() }
+                    throw error
+                }
+            },
+            redo: {
+                var redone: [Entry] = []
+                do {
+                    for item in entries {
+                        try await item.redo()
+                        redone.append(item)
+                    }
+                } catch {
+                    for item in redone.reversed() { try? await item.undo() }
+                    throw error
+                }
+            }
+        )
     }
 
     func breakCoalescing() {
@@ -270,27 +509,110 @@ final class StudioUndoHistory {
     }
 
     func undo() async throws {
-        guard let entry = undoEntries.last else { return }
-        try await entry.undo()
-        undoEntries.removeLast()
-        redoEntries.append(entry)
+        guard !isExecuting, transactions.isEmpty, let entry = undoEntries.popLast() else { return }
+        let generation = mutationGeneration
+        isExecuting = true
+        do {
+            try await entry.undo()
+            isExecuting = false
+            if generation == mutationGeneration {
+                redoEntries.append(entry)
+                trim()
+            }
+        } catch {
+            undoEntries.append(entry)
+            isExecuting = false
+            trim()
+            throw error
+        }
     }
 
     func redo() async throws {
-        guard let entry = redoEntries.last else { return }
-        try await entry.redo()
-        redoEntries.removeLast()
-        undoEntries.append(entry)
+        guard !isExecuting, transactions.isEmpty, let entry = redoEntries.popLast() else { return }
+        let generation = mutationGeneration
+        isExecuting = true
+        do {
+            try await entry.redo()
+            isExecuting = false
+            if generation == mutationGeneration {
+                undoEntries.append(entry)
+                trim()
+            }
+        } catch {
+            redoEntries.append(entry)
+            isExecuting = false
+            trim()
+            throw error
+        }
     }
 
     func removeAll() {
         undoEntries.removeAll()
         redoEntries.removeAll()
+        transactions.removeAll()
+        mutationGeneration &+= 1
+    }
+
+    func removeEntries(affecting identifiers: Set<UUID>) {
+        guard !identifiers.isEmpty else { return }
+        undoEntries.removeAll { !$0.affectedIDs.isDisjoint(with: identifiers) }
+        redoEntries.removeAll { !$0.affectedIDs.isDisjoint(with: identifiers) }
+        mutationGeneration &+= 1
+        trim()
+    }
+
+    func persistentStateSnapshot() -> PersistentState? {
+        let undo = undoEntries.compactMap { entry in
+            entry.persistentPayload.map {
+                PersistentEntry(id: entry.id, sequence: entry.sequence, scope: entry.scope, affectedIDs: entry.affectedIDs,
+                                name: entry.name, cost: entry.cost, payload: $0)
+            }
+        }
+        let redo = redoEntries.compactMap { entry in
+            entry.persistentPayload.map {
+                PersistentEntry(id: entry.id, sequence: entry.sequence, scope: entry.scope, affectedIDs: entry.affectedIDs,
+                                name: entry.name, cost: entry.cost, payload: $0)
+            }
+        }
+        guard !undo.isEmpty || !redo.isEmpty else { return nil }
+        return PersistentState(undo: undo, redo: redo)
+    }
+
+    func encodePersistentState() throws -> Data? {
+        try encodePersistentUndoHistory(persistentStateSnapshot())
+    }
+
+    func restorePersistentState(
+        _ state: PersistentState,
+        makeEntry: (PersistentEntry) -> Entry?
+    ) {
+        func restore(_ record: PersistentEntry) -> Entry? {
+            guard var entry = makeEntry(record) else { return nil }
+            entry.id = record.id ?? entry.id
+            entry.sequence = record.sequence ?? 0
+            entry.scope = record.scope ?? entry.scope
+            entry.affectedIDs = record.affectedIDs ?? []
+            entry.cost = max(max(0, entry.cost), record.payload.count)
+            entry.persistentPayload = record.payload
+            return entry
+        }
+        undoEntries = state.undo.compactMap(restore)
+        redoEntries = state.redo.compactMap(restore)
+        transactions.removeAll()
+        nextSequence = (undoEntries + redoEntries).map(\.sequence).max() ?? 0
+        mutationGeneration &+= 1
+        trim()
     }
 
     private func trim() {
-        while undoEntries.count > maximumEntries || estimatedCost > maximumCost {
-            undoEntries.removeFirst()
+        while undoEntries.count + redoEntries.count > maximumEntries || estimatedCost > maximumCost {
+            if !redoEntries.isEmpty {
+                redoEntries.removeFirst()
+            } else if !undoEntries.isEmpty {
+                undoEntries.removeFirst()
+            } else {
+                break
+            }
         }
     }
 }

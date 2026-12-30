@@ -308,6 +308,7 @@ async function main(): Promise<void> {
     kind: "licensed-corpus-decoding-benchmark",
     createdAt: new Date().toISOString(),
     corpus: { name: manifest.name, source: manifest.source, license: manifest.license, referencesAdjudicated: manifest.referencesAdjudicated, manifestSHA256: await sha256(manifestPath) },
+    helper: { path: path.relative(root, helper), sha256: await sha256(helper) },
     models: localModels.map(({ model, hashes }) => ({ id: model.id, engine: model.engine, fileSHA256s: hashes, downloadBytes: modelDownloadBytes(model), catalogEstimatedPeakMemoryBytes: model.estimatedPeakMemoryBytes })),
     fixtures: fixtures.map(({ id, language, speakerID, audioBytes, audioSHA256, referenceSHA256 }) => ({ id, language, speakerID, audioBytes, audioSHA256, referenceSHA256 })),
     runCountPerPreset: args.runs,

@@ -19,24 +19,33 @@ struct AudioDecoder: Sendable {
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { throw AppFailure.noAudioTrack }
         try FilePolicy.validate(url: url, byteCount: byteCount, duration: duration)
+        let formatDescriptions = try await tracks[0].load(.formatDescriptions)
+        let channelCount = formatDescriptions.compactMap { formatDescription -> Int? in
+            guard let description = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)?.pointee else { return nil }
+            return Int(description.mChannelsPerFrame)
+        }.max() ?? 1
 
         return AudioSelection(
             url: url,
             displayName: values.name ?? url.lastPathComponent,
             byteCount: byteCount,
-            duration: duration
+            duration: duration,
+            channelCount: channelCount
         )
     }
 
     func decode(
         _ selection: AudioSelection,
         range: TranscriptTimeRange? = nil,
+        channel: AudioInputChannel = .mix,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [Float] {
         try await Task.detached(priority: .userInitiated) {
             let asset = AVURLAsset(url: selection.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let tracks = try await asset.loadTracks(withMediaType: .audio)
             guard let track = tracks.first else { throw AppFailure.noAudioTrack }
+            let separateChannels = channel != .mix && selection.channelCount == 2
+            let selectedChannel = channel == .right ? 1 : 0
             let reader = try AVAssetReader(asset: asset)
             if let range = try range?.validated(duration: selection.duration) {
                 reader.timeRange = CMTimeRange(
@@ -47,7 +56,7 @@ struct AudioDecoder: Sendable {
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: AudioDecoder.targetSampleRate,
-                AVNumberOfChannelsKey: 1,
+                AVNumberOfChannelsKey: separateChannels ? 2 : 1,
                 AVLinearPCMBitDepthKey: 32,
                 AVLinearPCMIsFloatKey: true,
                 AVLinearPCMIsBigEndianKey: false,
@@ -77,7 +86,8 @@ struct AudioDecoder: Sendable {
                 }
                 guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
                 let byteCount = CMBlockBufferGetDataLength(block)
-                guard byteCount > 0, byteCount % MemoryLayout<Float>.stride == 0 else { continue }
+                let bytesPerFrame = MemoryLayout<Float>.stride * (separateChannels ? 2 : 1)
+                guard byteCount > 0, byteCount % bytesPerFrame == 0 else { continue }
                 var data = Data(count: byteCount)
                 let status = data.withUnsafeMutableBytes { bytes in
                     guard let address = bytes.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
@@ -88,7 +98,14 @@ struct AudioDecoder: Sendable {
                     throw AppFailure.decodeFailed("The decoded samples could not be read.")
                 }
                 data.withUnsafeBytes { bytes in
-                    samples.append(contentsOf: bytes.bindMemory(to: Float.self))
+                    let values = bytes.bindMemory(to: Float.self)
+                    if separateChannels {
+                        for offset in stride(from: 0, to: values.count, by: 2) {
+                            samples.append(values[offset + selectedChannel])
+                        }
+                    } else {
+                        samples.append(contentsOf: values)
+                    }
                 }
 
                 let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds

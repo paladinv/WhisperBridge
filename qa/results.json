@@ -426,10 +426,11 @@
   {
     "id": "QA-054",
     "status": "FAIL",
-    "actual": "A real LM Studio composer attachment reached the installed WhisperBridge hook but failed in Auto mode because detect_language requested detection-only behavior. The corrected installed helper now transcribes the same private recording in Auto mode, detects Chinese, and returns non-empty text. A composer retry is still required before this case can pass. The bundled RAG preprocessor also ran first and added about 66 seconds of irrelevant audio-document processing.",
+    "actual": "A real LM Studio composer attachment previously reached the installed WhisperBridge hook but failed in Auto mode because detect_language requested detection-only behavior; the corrected helper separately transcribed that recording. On 2026-11-17, a new empty chat attached the repository smoke fixture and entered a short prompt, but Send was not triggered before the LM Studio window became inaccessible. The installed plugin differs from this checkout, and its developer install timed out waiting for the local daemon. RAG was disabled for isolation and could not be restored after the window became unavailable. No composer transformation or reply was observed; the complete pass condition remains unmet.",
     "evidence": [
       "qa/evidence/plugin-implementation-20260914.md",
-      "qa/evidence/auto-language-fix-20260914.md"
+      "qa/evidence/auto-language-fix-20260914.md",
+      "qa/evidence/native-gate-20261117.md"
     ],
     "tester": "Codex",
     "environment": "Apple M4 Max; macOS 26.4.1; LM Studio 0.4.19+2; source after efc84f2 with Auto-mode correction"

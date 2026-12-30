@@ -16,7 +16,9 @@ private struct Request: Decodable {
     let outputStyle: String?
     let timeRange: TranscriptTimeRange?
     let timestampGranularity: TimestampGranularity?
+    let audioChannel: AudioInputChannel?
     let diarization: Bool?
+    let diarizationSensitivity: DiarizationSensitivity?
     let diarizationModelDirectory: String?
     let decodingOptions: WhisperDecodingOptions?
     let library: LibraryRequest?
@@ -171,7 +173,7 @@ private struct WhisperBridgeCLI {
             if request.engine == "nemotron" && (range.map { $0.end - $0.start } ?? selection.duration) > NemotronEngine.maximumDurationSeconds {
                 throw AppFailure.audioTooLong
             }
-            let samples = try await decoder.decode(selection, range: range) { progress in
+            let samples = try await decoder.decode(selection, range: range, channel: request.audioChannel ?? .mix) { progress in
                 output.send(Event(type: "progress", stage: "decoding", progress: progress))
             }
 
@@ -274,7 +276,7 @@ private struct WhisperBridgeCLI {
                 }
             }
 
-            coreSegments = TranscriptQualityFilter.removingPathologicalRepetitions(from: coreSegments)
+            coreSegments = TranscriptQualityFilter.markingPathologicalRepetitions(from: coreSegments)
             if request.engine != "nemotron" {
                 text = coreSegments.map(\.rawText).joined(separator: " ")
             }
@@ -291,12 +293,13 @@ private struct WhisperBridgeCLI {
                 let diarization = try await DiarizationService.process(
                     samples: samples,
                     modelDirectory: URL(fileURLWithPath: directory),
+                    sensitivity: request.diarizationSensitivity ?? .balanced,
                     timeOffset: range?.start ?? 0
                 ) { fraction in
                     output.send(Event(type: "progress", stage: "diarizing", progress: fraction))
                 }
                 speakers = diarization.speakers
-                coreSegments = DiarizationService.applying(diarization, to: coreSegments)
+                coreSegments = DiarizationService.mapping(diarization, to: coreSegments).segments
             }
 
             var transcriptID: String?
@@ -327,7 +330,9 @@ private struct WhisperBridgeCLI {
                     start: item.start, end: item.end, text: item.displayText,
                     speaker: item.speakerID.flatMap { speakerNames[$0] },
                     words: item.words.map { HelperWord(start: $0.start, end: $0.end, text: $0.rawText) },
-                    overlap: item.hasOverlappingSpeech
+                    overlap: item.hasOverlappingSpeech,
+                    speakerConfidence: item.speakerAssignmentConfidence,
+                    needsReview: item.speakerID == nil && item.speakerAssignmentConfidence != nil
                 )
             }
             output.send(Event(type: "diagnostic", durationMs: diagnosticDurationMilliseconds(), outcome: "succeeded"))

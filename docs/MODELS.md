@@ -38,7 +38,7 @@ Nemotron requires at least 32 GB unified memory and accepts at most one hour of 
 
 Automatic speaker detection uses FluidInference's `speaker-diarization-coreml` at immutable revision `1ed7a662fdc7109e36d822db793ee6eebdaf8594`. The native manifest is `Sources/WhisperBridge/Resources/diarization-model.json`; the plugin mirror is `plugin/src/diarizationModel.ts`. Together they declare only four compiled Core ML bundles and `plda-parameters.json` (21 nested files, 21,599,417 bytes), each with an exact SHA-256 hash. The assets are CC BY 4.0 and attributed to Fluid Inference and the documented upstream projects.
 
-Detection defaults on. Transcript Studio presents a modal confirmation before the first download. The plugin SDK has no modal API, so an unconfirmed first audio message stays untouched and asks the user to resend with `/wb diarize=on`; `/wb diarize=off` proceeds without model access. Consent and verified receipts are stored locally. Once installed, diarization runs offline.
+Detection defaults on. Transcript Studio presents a modal confirmation before the first download. The plugin SDK has no modal API, so an unconfirmed first audio message stays untouched and asks the user to resend with `/wb diarize=on`; `/wb diarize=off` proceeds without model access. Transcript Studio offers balanced clustering at `0.7`, fewer clusters at `0.65`, and more clusters at `0.75`. Its transcript reader marks ambiguous assignments for review and leaves them unassigned. Consent and verified receipts are stored locally. Once installed, diarization runs offline.
 
 ## Gated adapters
 

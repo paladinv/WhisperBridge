@@ -93,18 +93,82 @@ actor WhisperEngine {
         }
         parameters.abort_callback_user_data = pointer
 
-        let languageCode = language.rawValue
+        var segments = try decodeSegments(
+            context: context, samples: samples, languageCode: language.rawValue,
+            timestampGranularity: timestampGranularity, timeOffset: timeOffset,
+            cancellation: cancellation, parameters: parameters,
+            initialPrompt: options.initialPrompt, reportsProgress: true
+        )
+        let languageID = whisper_full_lang_id(context)
+        let detected = languageID >= 0 ? String(cString: whisper_lang_str_full(languageID)) : nil
+
+        // Decoder loops are rare. Retry only the affected short windows, with
+        // stronger candidate search and no context prompt, rather than paying for
+        // a second full-file decode on ordinary recordings.
+        let repeatedRuns = TranscriptQualityFilter.repeatedSubstantiveRuns(in: segments)
+        for run in repeatedRuns.reversed().prefix(2) {
+            guard let first = segments[run.lowerBound..<run.upperBound].first,
+                  let last = segments[run.lowerBound..<run.upperBound].last else { continue }
+            let localStart = max(0, first.start - timeOffset - 0.75)
+            let localEnd = min(Double(samples.count) / AudioDecoder.targetSampleRate, last.end - timeOffset + 0.75)
+            guard localEnd > localStart, localEnd - localStart <= 32 else { continue }
+            let lower = max(0, min(samples.count, Int(localStart * AudioDecoder.targetSampleRate)))
+            let upper = max(lower, min(samples.count, Int(localEnd * AudioDecoder.targetSampleRate)))
+            guard upper > lower else { continue }
+
+            var retryParameters = parameters
+            retryParameters.temperature = 0
+            retryParameters.temperature_inc = 0
+            retryParameters.greedy.best_of = max(5, Int32(options.greedyBestOf + 2))
+            retryParameters.beam_search.beam_size = max(6, Int32(options.beamSize + 2))
+            do {
+                let retryOffset = timeOffset + Double(lower) / AudioDecoder.targetSampleRate
+                let retried = try decodeSegments(
+                    context: context, samples: Array(samples[lower..<upper]),
+                    languageCode: language.rawValue, timestampGranularity: timestampGranularity,
+                    timeOffset: retryOffset, cancellation: cancellation,
+                    parameters: retryParameters, initialPrompt: nil, reportsProgress: false
+                ).filter { $0.end > first.start && $0.start < last.end }
+                let remainingRepeats = TranscriptQualityFilter.repeatedSubstantiveRuns(in: retried)
+                    .reduce(0) { $0 + $1.count }
+                guard !retried.isEmpty, remainingRepeats < run.count else { continue }
+                segments.replaceSubrange(run, with: retried)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Retain the first decode and mark it for review below.
+            }
+        }
+        segments = TranscriptQualityFilter.markingPathologicalRepetitions(from: segments)
+        let text = segments.map(\.rawText).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw AppFailure.noSpeech }
+        return TranscriptionResult(text: text, detectedLanguage: detected, segments: segments)
+    }
+
+    private func decodeSegments(
+        context: OpaquePointer,
+        samples: [Float],
+        languageCode: String,
+        timestampGranularity: TimestampGranularity,
+        timeOffset: Double,
+        cancellation: TranscriptionCancellation,
+        parameters: whisper_full_params,
+        initialPrompt: String?,
+        reportsProgress: Bool
+    ) throws -> [TranscriptSegment] {
+        var runParameters = parameters
+        if !reportsProgress { runParameters.progress_callback = nil }
         let run: (UnsafePointer<CChar>?) -> Int32 = { promptPointer in
             languageCode.withCString { languagePointer in
-                parameters.language = languagePointer
-                parameters.initial_prompt = promptPointer
+                runParameters.language = languagePointer
+                runParameters.initial_prompt = promptPointer
                 return samples.withUnsafeBufferPointer { buffer in
-                    whisper_full(context, parameters, buffer.baseAddress, Int32(buffer.count))
+                    whisper_full(context, runParameters, buffer.baseAddress, Int32(buffer.count))
                 }
             }
         }
-        let resultCode = if let prompt = options.initialPrompt, !prompt.isEmpty {
-            prompt.withCString { run($0) }
+        let resultCode = if let initialPrompt, !initialPrompt.isEmpty {
+            initialPrompt.withCString { run($0) }
         } else {
             run(nil)
         }
@@ -134,12 +198,6 @@ actor WhisperEngine {
             }
             segments.append(TranscriptSegment(start: start, end: max(start, end), rawText: part, words: words))
         }
-        segments = TranscriptQualityFilter.removingPathologicalRepetitions(from: segments)
-        let text = segments.map(\.rawText).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw AppFailure.noSpeech }
-
-        let languageID = whisper_full_lang_id(context)
-        let detected = languageID >= 0 ? String(cString: whisper_lang_str_full(languageID)) : nil
-        return TranscriptionResult(text: text, detectedLanguage: detected, segments: segments)
+        return segments
     }
 }

@@ -14,12 +14,14 @@ final class LibraryManagementPerformanceTests: XCTestCase {
         var trashedIDs: [UUID] = []
 
         for index in 0..<entryCount {
+            let speaker = TranscriptSpeaker(name: "Speaker \(index % 4)")
             let document = TranscriptDocument(
                 title: index.isMultiple(of: 8) ? "Needle Session \(index)" : "Studio Session \(index)",
                 sourceFilename: "fixture-\(index).wav",
                 duration: Double(index + 1),
                 modelID: "performance-fixture",
-                segments: [TranscriptSegment(start: 0, end: 1, rawText: "Bounded library fixture \(index)")]
+                speakers: [speaker],
+                segments: [TranscriptSegment(start: 0, end: 1, speakerID: speaker.id, rawText: "Bounded library fixture \(index)")]
             )
             try store.save(document)
             if index.isMultiple(of: 4) {
@@ -42,18 +44,25 @@ final class LibraryManagementPerformanceTests: XCTestCase {
             sort: .init(field: .duration, direction: .descending),
             limit: 500
         )
+        let contentAndSpeakerQuery = LibraryQuery(contentText: "fixture", speakerText: "Speaker 2", limit: 200)
 
         _ = try store.list(filteredQuery)
         _ = try store.list(sortedQuery)
+        _ = try store.list(contentAndSpeakerQuery)
 
         var listSamples: [TimeInterval] = []
+        var contentFilterSamples: [TimeInterval] = []
         var filtered: [TranscriptSummary] = []
         var sorted: [TranscriptSummary] = []
+        var contentFiltered: [TranscriptSummary] = []
         for _ in 0..<5 {
             let start = ContinuousClock.now
             filtered = try store.list(filteredQuery)
             sorted = try store.list(sortedQuery)
             listSamples.append(start.duration(to: .now).libraryTestSeconds)
+            let contentStart = ContinuousClock.now
+            contentFiltered = try store.list(contentAndSpeakerQuery)
+            contentFilterSamples.append(contentStart.duration(to: .now).libraryTestSeconds)
         }
 
         XCTAssertEqual(filtered.count, 40)
@@ -63,6 +72,8 @@ final class LibraryManagementPerformanceTests: XCTestCase {
         })
         XCTAssertEqual(sorted.count, entryCount)
         XCTAssertTrue(zip(sorted, sorted.dropFirst()).allSatisfy { $0.0.duration >= $0.1.duration })
+        XCTAssertEqual(contentFiltered.count, entryCount / 4)
+        XCTAssertTrue(contentFiltered.allSatisfy { $0.speakerNames == ["Speaker 2"] })
 
         let mutationStart = ContinuousClock.now
         for id in trashedIDs {
@@ -79,7 +90,9 @@ final class LibraryManagementPerformanceTests: XCTestCase {
         XCTAssertEqual(try store.list(.init(scope: .active, limit: 500)).count, entryCount)
 
         let median = listSamples.sorted()[listSamples.count / 2]
+        let contentMedian = contentFilterSamples.sorted()[contentFilterSamples.count / 2]
         XCTAssertLessThan(median, 0.75, "Warm indexed list/sort/filter workload took \(median) seconds")
+        XCTAssertLessThan(contentMedian, 0.25, "Warm full-text and speaker-filter workload took \(contentMedian) seconds")
         XCTAssertLessThan(mutationElapsed, 3, "Trash and restore workload took \(mutationElapsed) seconds")
 
         try writeEvidence(
@@ -87,6 +100,7 @@ final class LibraryManagementPerformanceTests: XCTestCase {
             filteredCount: filtered.count,
             trashCount: trash.count,
             listSamples: listSamples,
+            contentFilterSamples: contentFilterSamples,
             mutationSeconds: mutationElapsed
         )
     }
@@ -96,6 +110,7 @@ final class LibraryManagementPerformanceTests: XCTestCase {
         filteredCount: Int,
         trashCount: Int,
         listSamples: [TimeInterval],
+        contentFilterSamples: [TimeInterval],
         mutationSeconds: TimeInterval
     ) throws {
         try FileManager.default.createDirectory(at: Self.evidenceDirectory, withIntermediateDirectories: true)
@@ -105,6 +120,8 @@ final class LibraryManagementPerformanceTests: XCTestCase {
             "trashCount": trashCount,
             "warmListRunsSeconds": listSamples,
             "warmListMedianSeconds": listSamples.sorted()[listSamples.count / 2],
+            "warmContentFilterRunsSeconds": contentFilterSamples,
+            "warmContentFilterMedianSeconds": contentFilterSamples.sorted()[contentFilterSamples.count / 2],
             "trashRestoreSeconds": mutationSeconds,
         ]
         let data = try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys])

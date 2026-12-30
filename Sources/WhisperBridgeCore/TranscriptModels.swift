@@ -174,13 +174,16 @@ public struct TranscriptSegment: Codable, Identifiable, Equatable, Sendable {
     public var timingIsApproximate: Bool
     public var isFavorite: Bool
     public var audioAnchor: TranscriptAudioAnchor?
+    public var speakerAssignmentConfidence: Double?
+    public var transcriptionNeedsReview: Bool
 
     public init(
         id: UUID = UUID(), start: Double, end: Double, speakerID: UUID? = nil,
         rawText: String, editedText: String? = nil, words: [TranscriptWord] = [],
         isDeleted: Bool = false, fillersHidden: Bool = false,
         hasOverlappingSpeech: Bool = false, timingIsApproximate: Bool = false,
-        isFavorite: Bool = false, audioAnchor: TranscriptAudioAnchor? = nil
+        isFavorite: Bool = false, audioAnchor: TranscriptAudioAnchor? = nil,
+        speakerAssignmentConfidence: Double? = nil, transcriptionNeedsReview: Bool = false
     ) {
         self.id = id
         self.start = start
@@ -195,6 +198,8 @@ public struct TranscriptSegment: Codable, Identifiable, Equatable, Sendable {
         self.timingIsApproximate = timingIsApproximate
         self.isFavorite = isFavorite
         self.audioAnchor = audioAnchor
+        self.speakerAssignmentConfidence = speakerAssignmentConfidence.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        self.transcriptionNeedsReview = transcriptionNeedsReview
     }
 
     public var displayText: String {
@@ -205,6 +210,7 @@ public struct TranscriptSegment: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, start, end, speakerID, rawText, editedText, words, isDeleted, fillersHidden
         case hasOverlappingSpeech, timingIsApproximate, isFavorite, audioAnchor
+        case speakerAssignmentConfidence, transcriptionNeedsReview
     }
 
     public init(from decoder: Decoder) throws {
@@ -222,31 +228,39 @@ public struct TranscriptSegment: Codable, Identifiable, Equatable, Sendable {
         timingIsApproximate = try values.decodeIfPresent(Bool.self, forKey: .timingIsApproximate) ?? false
         isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         audioAnchor = try values.decodeIfPresent(TranscriptAudioAnchor.self, forKey: .audioAnchor)
+        let confidence = try values.decodeIfPresent(Double.self, forKey: .speakerAssignmentConfidence)
+        speakerAssignmentConfidence = confidence.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        transcriptionNeedsReview = try values.decodeIfPresent(Bool.self, forKey: .transcriptionNeedsReview) ?? false
     }
 }
 
 public enum TranscriptQualityFilter {
-    /// Removes only clearly pathological adjacent repetition runs. Two matching
-    /// segments are retained because deliberate repetition is common in speech;
-    /// three or more substantive, normalized matches are treated as decoder
-    /// looping and collapsed to their first occurrence.
-    public static func removingPathologicalRepetitions(from segments: [TranscriptSegment]) -> [TranscriptSegment] {
-        var filtered: [TranscriptSegment] = []
-        filtered.reserveCapacity(segments.count)
+    /// Finds adjacent runs of three or more identical substantive sentences.
+    /// The range is retained for a localized retry, and the original segments
+    /// remain available if retrying cannot improve the result.
+    public static func repeatedSubstantiveRuns(in segments: [TranscriptSegment]) -> [Range<Int>] {
+        var runs: [Range<Int>] = []
         var index = 0
         while index < segments.count {
             let key = normalized(segments[index].rawText)
             var end = index + 1
             while end < segments.count, normalized(segments[end].rawText) == key { end += 1 }
             let isSubstantive = key.count >= 16 && key.split(separator: " ").count >= 3
-            if isSubstantive, end - index >= 3 {
-                filtered.append(segments[index])
-            } else {
-                filtered.append(contentsOf: segments[index..<end])
-            }
+            if isSubstantive, end - index >= 3 { runs.append(index..<end) }
             index = end
         }
-        return filtered
+        return runs
+    }
+
+    /// Keeps all recognized speech and marks repeated runs for targeted review.
+    /// Repeated spoken sentences are valid, so a text-only heuristic must not
+    /// silently delete them.
+    public static func markingPathologicalRepetitions(from segments: [TranscriptSegment]) -> [TranscriptSegment] {
+        var result = segments
+        for run in repeatedSubstantiveRuns(in: segments) {
+            for index in run { result[index].transcriptionNeedsReview = true }
+        }
+        return result
     }
 
     private static func normalized(_ text: String) -> String {
@@ -325,6 +339,18 @@ public struct TranscriptSummary: Identifiable, Equatable, Sendable {
     public let isFavorite: Bool
     public let trashedAt: Date?
     public let hasManagedAudio: Bool
+    public let isPinned: Bool
+    public let lastOpenedAt: Date?
+    public let workflowStatus: LibraryWorkflowStatus
+    public let tags: [String]
+    public let collectionNames: [String]
+    public let detectedLanguage: String?
+    public let speakerCount: Int
+    public let audioSize: Int64?
+    public let audioSampleRate: Double?
+    public let audioChannels: Int?
+    public let audioBitDepth: Int?
+    public let audioCodec: String?
 }
 
 public enum LibraryScope: String, Codable, CaseIterable, Sendable {
@@ -338,6 +364,10 @@ public enum LibrarySortField: String, Codable, CaseIterable, Sendable {
     case createdAt
     case updatedAt
     case duration
+    case language
+    case speakerCount
+    case audioSize
+    case lastOpenedAt
 }
 
 public enum LibrarySortDirection: String, Codable, CaseIterable, Sendable {
@@ -358,7 +388,19 @@ public struct LibrarySortDescriptor: Codable, Equatable, Sendable {
 public struct LibraryQuery: Codable, Equatable, Sendable {
     public var scope: LibraryScope
     public var searchText: String
+    public var contentText: String
+    public var speakerText: String
+    public var transcriptIDs: [UUID]?
     public var favoritesOnly: Bool
+    public var pinnedOnly: Bool
+    public var recentOnly: Bool
+    public var collectionID: UUID?
+    public var tagID: UUID?
+    public var workflowStatus: LibraryWorkflowStatus?
+    public var language: String?
+    public var minimumDuration: Double?
+    public var maximumDuration: Double?
+    public var hasManagedAudio: Bool?
     public var sort: LibrarySortDescriptor
     public var limit: Int
     public var offset: Int
@@ -366,18 +408,248 @@ public struct LibraryQuery: Codable, Equatable, Sendable {
     public init(
         scope: LibraryScope = .active,
         searchText: String = "",
+        contentText: String = "",
+        speakerText: String = "",
+        transcriptIDs: [UUID]? = nil,
         favoritesOnly: Bool = false,
+        pinnedOnly: Bool = false,
+        recentOnly: Bool = false,
+        collectionID: UUID? = nil,
+        tagID: UUID? = nil,
+        workflowStatus: LibraryWorkflowStatus? = nil,
+        language: String? = nil,
+        minimumDuration: Double? = nil,
+        maximumDuration: Double? = nil,
+        hasManagedAudio: Bool? = nil,
         sort: LibrarySortDescriptor = .init(),
         limit: Int = 200,
         offset: Int = 0
     ) {
         self.scope = scope
         self.searchText = searchText
+        self.contentText = contentText
+        self.speakerText = speakerText
+        self.transcriptIDs = transcriptIDs
         self.favoritesOnly = favoritesOnly
+        self.pinnedOnly = pinnedOnly
+        self.recentOnly = recentOnly
+        self.collectionID = collectionID
+        self.tagID = tagID
+        self.workflowStatus = workflowStatus
+        self.language = language
+        self.minimumDuration = minimumDuration
+        self.maximumDuration = maximumDuration
+        self.hasManagedAudio = hasManagedAudio
         self.sort = sort
         self.limit = limit
         self.offset = offset
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case scope, searchText, contentText, speakerText, transcriptIDs, favoritesOnly, pinnedOnly, recentOnly
+        case collectionID, tagID, workflowStatus, language, minimumDuration, maximumDuration, hasManagedAudio
+        case sort, limit, offset
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            scope: try values.decodeIfPresent(LibraryScope.self, forKey: .scope) ?? .active,
+            searchText: try values.decodeIfPresent(String.self, forKey: .searchText) ?? "",
+            contentText: try values.decodeIfPresent(String.self, forKey: .contentText) ?? "",
+            speakerText: try values.decodeIfPresent(String.self, forKey: .speakerText) ?? "",
+            transcriptIDs: try values.decodeIfPresent([UUID].self, forKey: .transcriptIDs),
+            favoritesOnly: try values.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? false,
+            pinnedOnly: try values.decodeIfPresent(Bool.self, forKey: .pinnedOnly) ?? false,
+            recentOnly: try values.decodeIfPresent(Bool.self, forKey: .recentOnly) ?? false,
+            collectionID: try values.decodeIfPresent(UUID.self, forKey: .collectionID),
+            tagID: try values.decodeIfPresent(UUID.self, forKey: .tagID),
+            workflowStatus: try values.decodeIfPresent(LibraryWorkflowStatus.self, forKey: .workflowStatus),
+            language: try values.decodeIfPresent(String.self, forKey: .language),
+            minimumDuration: try values.decodeIfPresent(Double.self, forKey: .minimumDuration),
+            maximumDuration: try values.decodeIfPresent(Double.self, forKey: .maximumDuration),
+            hasManagedAudio: try values.decodeIfPresent(Bool.self, forKey: .hasManagedAudio),
+            sort: try values.decodeIfPresent(LibrarySortDescriptor.self, forKey: .sort) ?? .init(),
+            limit: try values.decodeIfPresent(Int.self, forKey: .limit) ?? 200,
+            offset: try values.decodeIfPresent(Int.self, forKey: .offset) ?? 0
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(scope, forKey: .scope)
+        try values.encode(searchText, forKey: .searchText)
+        try values.encode(contentText, forKey: .contentText)
+        try values.encode(speakerText, forKey: .speakerText)
+        try values.encodeIfPresent(transcriptIDs, forKey: .transcriptIDs)
+        try values.encode(favoritesOnly, forKey: .favoritesOnly)
+        try values.encode(pinnedOnly, forKey: .pinnedOnly)
+        try values.encode(recentOnly, forKey: .recentOnly)
+        try values.encodeIfPresent(collectionID, forKey: .collectionID)
+        try values.encodeIfPresent(tagID, forKey: .tagID)
+        try values.encodeIfPresent(workflowStatus, forKey: .workflowStatus)
+        try values.encodeIfPresent(language, forKey: .language)
+        try values.encodeIfPresent(minimumDuration, forKey: .minimumDuration)
+        try values.encodeIfPresent(maximumDuration, forKey: .maximumDuration)
+        try values.encodeIfPresent(hasManagedAudio, forKey: .hasManagedAudio)
+        try values.encode(sort, forKey: .sort)
+        try values.encode(limit, forKey: .limit)
+        try values.encode(offset, forKey: .offset)
+    }
+}
+
+public enum LibraryWorkflowStatus: String, Codable, CaseIterable, Identifiable, Sendable {
+    case inProgress
+    case needsReview
+    case approved
+    case delivered
+    case archived
+
+    public var id: Self { self }
+    public var title: String {
+        switch self {
+        case .inProgress: "In Progress"
+        case .needsReview: "Needs Review"
+        case .approved: "Approved"
+        case .delivered: "Delivered"
+        case .archived: "Archived"
+        }
+    }
+}
+
+public struct LibraryCollection: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var color: String
+    public let createdAt: Date
+
+    public init(id: UUID = UUID(), name: String, color: String = "blue", createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.createdAt = createdAt
+    }
+}
+
+public struct LibraryTag: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var color: String
+
+    public init(id: UUID = UUID(), name: String, color: String = "gray") {
+        self.id = id
+        self.name = name
+        self.color = color
+    }
+}
+
+public struct LibrarySavedSearch: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var query: LibraryQuery
+    public let createdAt: Date
+
+    public init(id: UUID = UUID(), name: String, query: LibraryQuery, createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.query = query
+        self.createdAt = createdAt
+    }
+}
+
+public struct LibraryCollectionUndoSnapshot: Codable, Equatable, Sendable {
+    public var collection: LibraryCollection
+    public var transcriptIDs: Set<UUID>
+
+    public init(collection: LibraryCollection, transcriptIDs: Set<UUID>) {
+        self.collection = collection
+        self.transcriptIDs = transcriptIDs
+    }
+}
+
+public struct LibraryTagUndoSnapshot: Codable, Equatable, Sendable {
+    public var tag: LibraryTag
+    public var transcriptIDs: Set<UUID>
+
+    public init(tag: LibraryTag, transcriptIDs: Set<UUID>) {
+        self.tag = tag
+        self.transcriptIDs = transcriptIDs
+    }
+}
+
+public struct LibraryEntryUndoSnapshot: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var isFavorite: Bool
+    public var trashedAt: Date?
+    public var metadata: LibraryEntryMetadata
+    public var tagIDs: Set<UUID>
+    public var collectionIDs: Set<UUID>
+
+    public init(id: UUID, name: String, isFavorite: Bool, trashedAt: Date?,
+                metadata: LibraryEntryMetadata, tagIDs: Set<UUID>, collectionIDs: Set<UUID>) {
+        self.id = id
+        self.name = name
+        self.isFavorite = isFavorite
+        self.trashedAt = trashedAt
+        self.metadata = metadata
+        self.tagIDs = tagIDs
+        self.collectionIDs = collectionIDs
+    }
+}
+
+public struct LibraryEntryMetadata: Codable, Equatable, Sendable {
+    public var workflowStatus: LibraryWorkflowStatus
+    public var notes: String
+    public var customFields: [String: String]
+    public var isPinned: Bool
+    public var lastOpenedAt: Date?
+
+    public init(
+        workflowStatus: LibraryWorkflowStatus = .inProgress,
+        notes: String = "",
+        customFields: [String: String] = [:],
+        isPinned: Bool = false,
+        lastOpenedAt: Date? = nil
+    ) {
+        self.workflowStatus = workflowStatus
+        self.notes = notes
+        self.customFields = customFields
+        self.isPinned = isPinned
+        self.lastOpenedAt = lastOpenedAt
+    }
+}
+
+public struct LibraryExportPreset: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var format: RichTranscriptExportFormat
+    public var includeAudio: Bool
+    public var filenameTemplate: String
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        format: RichTranscriptExportFormat,
+        includeAudio: Bool = false,
+        filenameTemplate: String = "{name}"
+    ) {
+        self.id = id
+        self.name = name
+        self.format = format
+        self.includeAudio = includeAudio
+        self.filenameTemplate = filenameTemplate
+    }
+}
+
+public struct LibraryStorageSummary: Equatable, Sendable {
+    public let entryCount: Int
+    public let trashedEntryCount: Int
+    public let managedAudioBytes: Int64
+    public let assetCount: Int
+    public let missingAssetCount: Int
+    public let sharedAssetCount: Int
+    public let orphanedAssetCount: Int
 }
 
 public struct LibraryEntryInfo: Identifiable, Equatable, Sendable {
@@ -396,6 +668,13 @@ public struct LibraryEntryInfo: Identifiable, Equatable, Sendable {
     public let trashedAt: Date?
     public let audioURL: URL?
     public let audioSize: Int64?
+    public let metadata: LibraryEntryMetadata
+    public let tags: [LibraryTag]
+    public let collections: [LibraryCollection]
+    public let audioSampleRate: Double?
+    public let audioChannels: Int?
+    public let audioBitDepth: Int?
+    public let audioCodec: String?
 }
 
 public struct TranscriptSearchResult: Identifiable, Equatable, Sendable {

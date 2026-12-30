@@ -6,7 +6,10 @@ cd "$repo_root"
 
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 artifact_root="$repo_root/.build-artifacts/ci/$run_id"
-mkdir -p "$artifact_root/DerivedData" "$artifact_root/SourcePackages" "$artifact_root/PackageCache" \
+# Fresh package caches keep CI reproducible; path overrides support offline local runs.
+source_packages_path="${WHISPERBRIDGE_SOURCE_PACKAGES_PATH:-$artifact_root/SourcePackages}"
+package_cache_path="${WHISPERBRIDGE_PACKAGE_CACHE_PATH:-$artifact_root/PackageCache}"
+mkdir -p "$artifact_root/DerivedData" "$source_packages_path" "$package_cache_path" \
   "$artifact_root/module-cache" "$artifact_root/sdk-cache" "$artifact_root/tmp" "$artifact_root/home" \
   "$artifact_root/xdg-cache" "$artifact_root/results" "$artifact_root/logs"
 
@@ -24,8 +27,8 @@ common=(
   -project "$repo_root/WhisperBridge.xcodeproj"
   -destination 'platform=macOS'
   -derivedDataPath "$artifact_root/DerivedData"
-  -clonedSourcePackagesDirPath "$artifact_root/SourcePackages"
-  -packageCachePath "$artifact_root/PackageCache"
+  -clonedSourcePackagesDirPath "$source_packages_path"
+  -packageCachePath "$package_cache_path"
   -disableAutomaticPackageResolution
   -skipPackagePluginValidation
   CODE_SIGNING_ALLOWED=NO
@@ -43,7 +46,8 @@ run_logged() {
   xcodebuild "${common[@]}" "$@" 2>&1 | tee "$artifact_root/logs/$name.log"
 }
 
-run_logged resolve -resolvePackageDependencies
+run_logged resolve-app -scheme WhisperBridge -resolvePackageDependencies
+run_logged resolve-cli -scheme WhisperBridgeCLI -resolvePackageDependencies
 run_logged app-build -scheme WhisperBridge -configuration Debug -resultBundlePath "$artifact_root/results/app-build.xcresult" build
 run_logged cli-build -scheme WhisperBridgeCLI -configuration Release -resultBundlePath "$artifact_root/results/cli-build.xcresult" build
 

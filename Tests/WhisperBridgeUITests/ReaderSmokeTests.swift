@@ -20,6 +20,9 @@ final class ReaderSmokeTests: XCTestCase {
         XCTAssertTrue(app.menuItems["New Window"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.menuItems["Open Project…"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.menuItems["Save Project"].exists)
+        XCTAssertTrue(app.menuItems["Save Project As…"].exists)
+        XCTAssertTrue(app.menuItems["Restore Project Version…"].exists)
+        XCTAssertTrue(app.menuItems["Relink Project Audio…"].exists)
         app.typeKey(.escape, modifierFlags: [])
 
         let diagnosticsMenu = app.menuBars.menuBarItems["Diagnostics"]
@@ -44,6 +47,8 @@ final class ReaderSmokeTests: XCTestCase {
 
         let search = app.textFields["TranscriptSearchField"]
         XCTAssertTrue(search.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Review"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["Transcript needs review"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.menuButtons["TranscriptSearchOptions"].exists)
         XCTAssertTrue(app.menuButtons["TranscriptFilterMenu"].exists)
         XCTAssertTrue(app.menuButtons["TranscriptSortMenu"].exists)
@@ -52,6 +57,7 @@ final class ReaderSmokeTests: XCTestCase {
         search.typeText("\"alpha phrase\"")
         let status = app.staticTexts["TranscriptMatchStatus"]
         XCTAssertTrue(status.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["TranscriptFilterResultCount"].exists)
         XCTAssertTrue(waitForAccessibleText("1 of 2", on: status))
         XCTAssertTrue(waitUntilEnabled(app.buttons["NextTranscriptMatch"]))
 
@@ -60,15 +66,23 @@ final class ReaderSmokeTests: XCTestCase {
         app.buttons["PreviousTranscriptMatch"].click()
         XCTAssertTrue(waitForAccessibleText("1 of 2", on: status))
 
+        app.menuButtons["TranscriptSearchOptions"].click()
+        XCTAssertTrue(app.menuItems["Original Transcript"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.menuItems["Displayed and Original"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+
         app.menuButtons["TranscriptFilterMenu"].click()
-        XCTAssertTrue(app.menuItems["Favorites Only"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Favorites Only")).firstMatch.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Missing Word Timing")).firstMatch.exists)
+        XCTAssertTrue(app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Set Time and Duration")).firstMatch.exists)
+        XCTAssertTrue(app.menuItems["Save Current Filters…"].exists)
         app.typeKey(.escape, modifierFlags: [])
         app.menuButtons["TranscriptSortMenu"].click()
         XCTAssertTrue(app.menuItems["Reset Sort"].waitForExistence(timeout: 2))
         app.typeKey(.escape, modifierFlags: [])
     }
 
-    func testTranscriptMutationUndoRedoCommands() {
+    func testTranscriptMutationUndoRedoCommands() throws {
         let app = XCUIApplication()
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -84,6 +98,7 @@ final class ReaderSmokeTests: XCTestCase {
 
         let speakerDetection = app.switches["detect-speakers-toggle"]
         XCTAssertTrue(speakerDetection.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["speaker-separation-picker"].waitForExistence(timeout: 3))
         let original = String(describing: speakerDetection.value)
         speakerDetection.click()
         XCTAssertTrue(waitUntilEnabled(undo))
@@ -100,6 +115,19 @@ final class ReaderSmokeTests: XCTestCase {
         editMenu.click()
         XCTAssertTrue(app.menuItems["Undo Change Speaker Detection"].waitForExistence(timeout: 2))
         app.typeKey(.escape, modifierFlags: [])
+
+        let editor = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "TranscriptSegmentEditor-")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        let originalText = try XCTUnwrap(editor.value as? String)
+        editor.click()
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeText("undo smoke edit")
+        XCTAssertTrue(waitForAccessibleText("undo smoke edit", on: editor))
+        editor.typeKey(.tab, modifierFlags: [])
+        undo.click()
+        XCTAssertTrue(waitForAccessibleText(originalText, on: editor))
+        redo.click()
+        XCTAssertTrue(waitForAccessibleText("undo smoke edit", on: editor))
     }
 
     func testLibraryManagementControlsAndClosePrompt() {
@@ -114,7 +142,14 @@ final class ReaderSmokeTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["LibraryViewPicker"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.textFields["LibraryFilterField"].exists)
         XCTAssertTrue(app.menuButtons["LibrarySortMenu"].exists)
+        XCTAssertTrue(app.buttons["LibraryFiltersButton"].exists)
+        XCTAssertTrue(app.menuButtons["LibraryCollectionsMenu"].exists)
+        XCTAssertTrue(app.menuButtons["LibrarySmartViewsMenu"].exists)
         XCTAssertTrue(app.staticTexts["Search Fixture"].waitForExistence(timeout: 3))
+
+        app.buttons["LibraryFiltersButton"].click()
+        XCTAssertTrue(app.descendants(matching: .any)["LibraryTagFilter"].waitForExistence(timeout: 2))
+        app.typeKey(.escape, modifierFlags: [])
 
         app.staticTexts["Search Fixture"].click()
         let actions = app.menuButtons["LibraryActionsMenu"]
@@ -124,6 +159,21 @@ final class ReaderSmokeTests: XCTestCase {
         XCTAssertTrue(app.menuItems["Duplicate"].exists)
         XCTAssertTrue(app.menuItems["Favorite / Unfavorite"].exists)
         XCTAssertTrue(app.menuItems["Move to Trash"].exists)
+        XCTAssertTrue(app.menuItems["Organize Selection…"].exists)
+        app.menuItems["Favorite / Unfavorite"].click()
+        let undo = app.buttons["UndoToolbarButton"]
+        XCTAssertTrue(waitUntilEnabled(undo, timeout: 8))
+        undo.click()
+        let redo = app.buttons["RedoToolbarButton"]
+        XCTAssertTrue(waitUntilEnabled(redo, timeout: 8))
+        redo.click()
+        XCTAssertTrue(waitUntilEnabled(undo, timeout: 8))
+
+        app.staticTexts["Search Fixture"].click()
+        actions.click()
+        app.menuItems["Organize Selection…"].click()
+        XCTAssertTrue(app.descendants(matching: .any)["LibraryOrganizerSheet"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["ApplyLibraryOrganization"].exists)
         app.typeKey(.escape, modifierFlags: [])
 
         let close = app.buttons["CloseLibraryEntry"]
@@ -143,15 +193,41 @@ final class ReaderSmokeTests: XCTestCase {
 
         XCTAssertTrue(app.descendants(matching: .any)["AudioTimeline"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["AddAudioTrack"].exists)
+        XCTAssertEqual(app.buttons["AddAudioTrack"].label, "Add Track")
         XCTAssertTrue(app.buttons["AddAudioToTimeline"].exists)
         XCTAssertTrue(app.buttons["SplitAudioClip"].isEnabled)
+        XCTAssertTrue(app.descendants(matching: .any)["TimelineEditingMenu"].exists)
         XCTAssertTrue(app.sliders["TimelineZoom"].exists)
         XCTAssertTrue(app.buttons["ExportAudioMix"].exists)
+        XCTAssertTrue(app.textFields["Start time"].exists)
+        XCTAssertTrue(app.textFields["End time"].exists)
+        XCTAssertTrue(app.staticTexts["RangeTranscriptionHint"].exists)
+        XCTAssertTrue(app.sliders["PlaybackSpeedSlider"].exists)
         XCTAssertTrue(app.sliders["TrackVolume"].exists)
         XCTAssertTrue(app.sliders["TrackPan"].exists)
         XCTAssertTrue(app.sliders["ClipGain"].exists)
         XCTAssertTrue(app.sliders["ClipSpeed"].exists)
         XCTAssertTrue(app.sliders["ClipPitch"].exists)
+
+        let editingMenu = app.descendants(matching: .any)["TimelineEditingMenu"]
+        editingMenu.click()
+        XCTAssertTrue(app.menuItems["Lift Delete"].exists)
+        XCTAssertTrue(app.menuItems["Ripple Delete"].exists)
+        XCTAssertTrue(app.menuItems["Insert Silence"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+
+        let trackNameFields = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Track name"))
+        let initialTrackCount = trackNameFields.count
+        app.buttons["AddAudioTrack"].click()
+        XCTAssertTrue(waitForCount(trackNameFields, count: initialTrackCount + 1))
+        let undo = app.buttons["UndoToolbarButton"]
+        XCTAssertTrue(waitUntilEnabled(undo))
+        undo.click()
+        XCTAssertTrue(waitForCount(trackNameFields, count: initialTrackCount))
+        let redo = app.buttons["RedoToolbarButton"]
+        XCTAssertTrue(waitUntilEnabled(redo))
+        redo.click()
+        XCTAssertTrue(waitForCount(trackNameFields, count: initialTrackCount + 1))
 
         let audioMenu = app.menuBars.menuBarItems["Audio"]
         XCTAssertTrue(audioMenu.waitForExistence(timeout: 3))
@@ -196,6 +272,11 @@ final class ReaderSmokeTests: XCTestCase {
 
     private func waitUntilDisabled(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: element)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForCount(_ elements: XCUIElementQuery, count: Int, timeout: TimeInterval = 3) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", count), object: elements)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 }

@@ -10,6 +10,8 @@ struct HelperSegment: Codable, Equatable, Sendable {
     let speaker: String?
     var words: [HelperWord]? = nil
     var overlap: Bool? = nil
+    var speakerConfidence: Double? = nil
+    var needsReview: Bool? = nil
 }
 
 struct HelperWord: Codable, Equatable, Sendable {

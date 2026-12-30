@@ -14,7 +14,7 @@ struct TranscriptCoreTests {
         #expect(throws: TranscriptCoreError.self) { try TranscriptTimeRange(start: 2, end: 1).validated() }
     }
 
-    @Test("pathological repeated decoder segments are collapsed conservatively")
+    @Test("pathological repeated decoder segments are retained and marked")
     func repeatedSegmentFiltering() {
         let repeated = (0..<4).map {
             TranscriptSegment(start: Double($0), end: Double($0 + 1), rawText: "This sentence should not loop forever.")
@@ -22,8 +22,11 @@ struct TranscriptCoreTests {
         let twice = (0..<2).map {
             TranscriptSegment(start: Double($0), end: Double($0 + 1), rawText: "This sentence was intentionally repeated.")
         }
-        #expect(TranscriptQualityFilter.removingPathologicalRepetitions(from: repeated).count == 1)
-        #expect(TranscriptQualityFilter.removingPathologicalRepetitions(from: twice).count == 2)
+        let marked = TranscriptQualityFilter.markingPathologicalRepetitions(from: repeated)
+        #expect(marked.count == 4)
+        #expect(marked.map(\.transcriptionNeedsReview) == [true, true, true, true])
+        #expect(TranscriptQualityFilter.repeatedSubstantiveRuns(in: repeated) == [0..<4])
+        #expect(TranscriptQualityFilter.markingPathologicalRepetitions(from: twice).map(\.transcriptionNeedsReview) == [false, false])
     }
 
     @Test("diarization asset preflight validates bundle and file types")
@@ -89,9 +92,12 @@ struct TranscriptCoreTests {
         let b = try store.importAudio(from: audio, duration: 2)
         #expect(a.id == b.id)
         let speaker = TranscriptSpeaker(name: "Grace")
-        let document = TranscriptDocument(title: "Architecture", sourceFilename: "fixture.wav", audioAssetID: a.id, duration: 2, modelID: "test", speakers: [speaker], segments: [TranscriptSegment(start: 0, end: 2, speakerID: speaker.id, rawText: "distributed database design")])
+        let document = TranscriptDocument(title: "Architecture", sourceFilename: "fixture.wav", audioAssetID: a.id, duration: 2, modelID: "test", speakers: [speaker], segments: [TranscriptSegment(start: 0, end: 2, speakerID: speaker.id, rawText: "distributed database design", speakerAssignmentConfidence: 0.82, transcriptionNeedsReview: true)])
         try store.save(document)
-        #expect(try store.load(id: document.id)?.activeText == "distributed database design")
+        let restored = try store.load(id: document.id)
+        #expect(restored?.activeText == "distributed database design")
+        #expect(restored?.segments.first?.speakerAssignmentConfidence == 0.82)
+        #expect(restored?.segments.first?.transcriptionNeedsReview == true)
         #expect(try store.search("database").first?.transcriptID == document.id)
         #expect(try store.search("", speaker: "Grace").count == 1)
     }

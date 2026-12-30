@@ -28,45 +28,56 @@ struct AudioTimelineEditorView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
-            Button("Add Track", systemImage: "plus.rectangle.on.rectangle") { model.addEmptyAudioTrack() }
-                .accessibilityIdentifier("AddAudioTrack")
-            Button("Add Audio", systemImage: "waveform.badge.plus") { model.importAudioToTimeline() }
-                .accessibilityIdentifier("AddAudioToTimeline")
-            Divider().frame(height: 18)
-            Button("Split", systemImage: "scissors") { model.splitSelectedClip() }
-                .disabled(model.selectedAudioClipID == nil)
-                .keyboardShortcut("b", modifiers: .command)
-                .accessibilityIdentifier("SplitAudioClip")
-            Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateSelectedClip() }
-                .disabled(model.selectedAudioClipID == nil)
-            Menu("More Editing", systemImage: "slider.horizontal.3") {
-                Button("Copy Clip") { model.copySelectedAudioClip() }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Button("Add Track", systemImage: "plus.rectangle.on.rectangle") { model.addEmptyAudioTrack() }
+                    .accessibilityIdentifier("AddAudioTrack")
+                Button("Add Audio", systemImage: "waveform.badge.plus") { model.importAudioToTimeline() }
+                    .accessibilityIdentifier("AddAudioToTimeline")
+                Button("Split", systemImage: "scissors") { model.splitSelectedClip() }
                     .disabled(model.selectedAudioClipID == nil)
-                Button("Paste Clip at Playhead") { model.pasteAudioClip() }
-                Button("Trim Clip to Selected Range") { model.trimSelectedClipToRange() }
+                    .keyboardShortcut("b", modifiers: .command)
+                    .accessibilityIdentifier("SplitAudioClip")
+                Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateSelectedClip() }
                     .disabled(model.selectedAudioClipID == nil)
-                Button("Crossfade with Next Clip") { model.crossfadeSelectedWithNext() }
-                    .disabled(model.selectedAudioClipID == nil)
-                Button("Concatenate Track Clips") { model.concatenateSelectedTrack() }
-                    .disabled(model.selectedAudioTrackID == nil)
+                Menu("More Editing", systemImage: "slider.horizontal.3") {
+                    Button("Copy Clip") { model.copySelectedAudioClip() }
+                        .disabled(model.selectedAudioClipID == nil)
+                    Button("Paste Clip at Playhead") { model.pasteAudioClip() }
+                    Button("Trim Clip to Selected Range") { model.trimSelectedClipToRange() }
+                        .disabled(model.selectedAudioClipID == nil)
+                    Button("Crossfade with Next Clip") { model.crossfadeSelectedWithNext() }
+                        .disabled(model.selectedAudioClipID == nil)
+                    Button("Concatenate Track Clips") { model.concatenateSelectedTrack() }
+                        .disabled(model.selectedAudioTrackID == nil)
+                    Divider()
+                    Button("Lift Delete") { model.deleteSelectedClip(ripple: false) }
+                        .disabled(model.selectedAudioClipID == nil)
+                    Button("Ripple Delete") { model.deleteSelectedClip(ripple: true) }
+                        .disabled(model.selectedAudioClipID == nil)
+                    Button("Insert Silence") { model.insertSilence() }
+                    Button("Add Marker") { model.addMarker() }
+                }
+                .accessibilityIdentifier("TimelineEditingMenu")
+                Spacer(minLength: 0)
             }
-            Menu("Delete", systemImage: "trash") {
-                Button("Lift Delete") { model.deleteSelectedClip(ripple: false) }
-                Button("Ripple Delete") { model.deleteSelectedClip(ripple: true) }
-            }.disabled(model.selectedAudioClipID == nil)
-            Button("Insert Silence", systemImage: "speaker.slash") { model.insertSilence() }
-            Button("Marker", systemImage: "bookmark") { model.addMarker() }
-            Spacer()
-            Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
-            Slider(value: $model.timelineZoom, in: 0.5...8, step: 0.25).frame(width: 120)
-                .accessibilityIdentifier("TimelineZoom")
-            Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
-            Button("Export Mix", systemImage: "square.and.arrow.up") { model.exportAudioMix() }
-                .disabled(model.audioTimeline?.duration == 0 || model.isAudioRendering)
-                .accessibilityIdentifier("ExportAudioMix")
+            HStack(spacing: 9) {
+                Label("Zoom", systemImage: "minus.magnifyingglass")
+                    .font(.caption).foregroundStyle(.secondary)
+                Slider(value: $model.timelineZoom, in: 0.5...8, step: 0.25)
+                    .frame(minWidth: 120, maxWidth: 240)
+                    .accessibilityLabel("Timeline zoom")
+                    .accessibilityIdentifier("TimelineZoom")
+                Spacer(minLength: 0)
+                Button("Export Mix", systemImage: "square.and.arrow.up") { model.exportAudioMix() }
+                    .disabled(model.audioTimeline?.duration == 0 || model.isAudioRendering)
+                    .accessibilityIdentifier("ExportAudioMix")
+            }
         }
-        .buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 8)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func ruler(_ timeline: AudioTimeline) -> some View {
@@ -95,9 +106,9 @@ struct AudioTimelineEditorView: View {
                 TextField("Track name", text: Binding(get: { track.name }, set: { model.renameTrack(track.id, $0) }))
                     .textFieldStyle(.plain).font(.callout.bold()).lineLimit(1)
                 HStack(spacing: 5) {
-                    trackButton("M", active: track.isMuted, id: "MuteTrack-\(track.id)") { model.toggleTrackMute(track.id) }
-                    trackButton("S", active: track.isSoloed, id: "SoloTrack-\(track.id)") { model.toggleTrackSolo(track.id) }
-                    trackButton("R", active: track.isRecordArmed, color: .red, id: "ArmTrack-\(track.id)") { model.toggleTrackArm(track.id) }
+                    trackButton("M", label: "Mute track", active: track.isMuted, id: "MuteTrack-\(track.id)") { model.toggleTrackMute(track.id) }
+                    trackButton("S", label: "Solo track", active: track.isSoloed, id: "SoloTrack-\(track.id)") { model.toggleTrackSolo(track.id) }
+                    trackButton("R", label: "Arm track for recording", active: track.isRecordArmed, color: .red, id: "ArmTrack-\(track.id)") { model.toggleTrackArm(track.id) }
                     Spacer()
                     Text("\(track.volumeDB, specifier: "%+.1f") dB").font(.caption2).monospacedDigit().foregroundStyle(.secondary)
                 }
@@ -118,10 +129,17 @@ struct AudioTimelineEditorView: View {
             .frame(width: timelineWidth(timeline), height: rowHeight)
             .clipped()
         }
+        .task(id: model.timelineWaveformRequestRevision) {
+            for sourceID in Set(track.clips.map(\.sourceID)) {
+                model.requestTimelineWaveform(sourceID: sourceID)
+            }
+        }
     }
 
     private func clipView(_ clip: AudioClip, track: AudioTrack) -> some View {
         let selected = clip.id == model.selectedAudioClipID
+        let sourceDuration = model.audioTimeline?.sources.first(where: { $0.id == clip.sourceID })?.duration ?? clip.sourceRange.end
+        let waveformSamples = model.timelineWaveformSamples[clip.sourceID] ?? []
         return Button {
             model.selectAudio(trackID: track.id, clipID: clip.id)
             model.seek(to: min(max(model.playbackTime, clip.timelineStart), clip.timelineEnd))
@@ -130,29 +148,54 @@ struct AudioTimelineEditorView: View {
                 RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(clip.isMuted ? 0.22 : 0.62))
                 Canvas { context, size in
                     let mid = size.height / 2
-                    var path = Path(); path.move(to: CGPoint(x: 0, y: mid))
-                    let count = max(8, Int(size.width / 3))
-                    for index in 0..<count {
-                        let normalized = abs(sin(Double(index) * 0.73 + Double(clip.id.hashValue % 17)))
-                        let height = max(2, normalized * Double(size.height * 0.72))
-                        let x = CGFloat(index) / CGFloat(count - 1) * size.width
-                        path.move(to: CGPoint(x: x, y: mid - CGFloat(height) / 2)); path.addLine(to: CGPoint(x: x, y: mid + CGFloat(height) / 2))
+                    var path = Path()
+                    guard !waveformSamples.isEmpty, sourceDuration > 0 else {
+                        path.move(to: CGPoint(x: 0, y: mid))
+                        path.addLine(to: CGPoint(x: size.width, y: mid))
+                        context.stroke(path, with: .color(Color(nsColor: .textBackgroundColor).opacity(0.48)), lineWidth: 1)
+                        return
                     }
-                    context.stroke(path, with: .color(.white.opacity(0.62)), lineWidth: 1)
+
+                    let first = min(max(Int((clip.sourceRange.start / sourceDuration * Double(waveformSamples.count)).rounded(.down)), 0), waveformSamples.count - 1)
+                    let last = min(max(Int((clip.sourceRange.end / sourceDuration * Double(waveformSamples.count)).rounded(.up)), first + 1), waveformSamples.count)
+                    let visibleCount = last - first
+                    let columnCount = min(visibleCount, max(1, Int(size.width / 2)))
+                    for column in 0..<columnCount {
+                        let fraction = columnCount == 1 ? 0.5 : Double(column) / Double(columnCount - 1)
+                        let sampleFraction = clip.isReversed ? 1 - fraction : fraction
+                        let sampleIndex = min(last - 1, first + Int(sampleFraction * Double(max(visibleCount - 1, 0))))
+                        let height = max(2, CGFloat(waveformSamples[sampleIndex]) * size.height * 0.78)
+                        let x = (CGFloat(column) + 0.5) / CGFloat(columnCount) * size.width
+                        path.move(to: CGPoint(x: x, y: mid - height / 2))
+                        path.addLine(to: CGPoint(x: x, y: mid + height / 2))
+                    }
+                    context.stroke(path, with: .color(Color(nsColor: .textBackgroundColor).opacity(0.9)), lineWidth: 1)
+                }
+                if waveformSamples.isEmpty, x(clip.duration) >= 190 {
+                    Text(model.timelineWaveformUnavailableIDs.contains(clip.sourceID) ? "Waveform unavailable" : "Loading waveform…")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(Color(nsColor: .textBackgroundColor).opacity(0.82))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(6)
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(sourceName(clip.sourceID)).font(.caption.bold()).lineLimit(1)
                     Text("\(clip.gainDB, specifier: "%+.1f") dB  •  \(clip.speed, specifier: "%.2f")×")
                         .font(.caption2).monospacedDigit()
-                }.foregroundStyle(.white).padding(7)
+                }.foregroundStyle(Color(nsColor: .textBackgroundColor)).padding(7)
             }
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.yellow : .clear, lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
         }
         .buttonStyle(.plain)
         .frame(width: max(18, x(clip.duration)), height: rowHeight - 12)
         .offset(x: x(clip.timelineStart), y: 6)
         .accessibilityLabel("Audio clip \(sourceName(clip.sourceID))")
         .accessibilityValue("Starts \(TranscriptFormatting.timestamp(clip.timelineStart)), duration \(TranscriptFormatting.timestamp(clip.duration))")
+        .help(waveformSamples.isEmpty
+              ? (model.timelineWaveformUnavailableIDs.contains(clip.sourceID) ? "The source waveform is unavailable." : "Loading the source waveform.")
+              : "Audio waveform from the source recording.")
         .accessibilityIdentifier("AudioClip-\(clip.id)")
     }
 
@@ -169,10 +212,13 @@ struct AudioTimelineEditorView: View {
         Rectangle().fill(Color.red).frame(width: 1.5, height: height).offset(x: x(model.playbackTime)).allowsHitTesting(false)
     }
 
-    private func trackButton(_ title: String, active: Bool, color: Color = .accentColor, id: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action).font(.caption2.bold()).frame(width: 24, height: 20)
+    private func trackButton(_ title: String, label: String, active: Bool, color: Color = .accentColor, id: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).font(.caption2.bold()).frame(width: 28, height: 24)
             .background(active ? color : Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-            .foregroundStyle(active ? .white : .primary).accessibilityIdentifier(id)
+            .foregroundStyle(active ? Color(nsColor: .textBackgroundColor) : .primary)
+            .help(label)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(id)
     }
 
     private var pixelsPerSecond: CGFloat { 40 * model.timelineZoom }
