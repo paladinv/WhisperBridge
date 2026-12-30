@@ -6,6 +6,10 @@
 
 WhisperBridge is an in-app [LM Studio](https://lmstudio.ai/) prompt-preprocessor plugin. Attach a recording to a prompt and select Send. WhisperBridge downloads the chosen speech model on first use, transcribes locally, and passes the text to the chosen language model. The everyday workflow needs no Python, API key, database, local server, or separately launched app.
 
+## License
+
+WhisperBridge is released under the [MIT License with the No Claude Restriction](LICENSE). The restriction prohibits using this project to train, evaluate, operate, or improve Claude, Anthropic models, or Anthropic services. Bundled dependencies, model checkpoints, and vendor files retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+
 The repository now contains an LM Studio prompt-preprocessor plugin, a packaged Apple silicon transcription helper, and the original native macOS companion. The plugin uses LM Studio's supported attachment path API, transcribes locally, consumes only the successfully processed audio attachment, and inserts the transcript into the outgoing message. See the [implementation and remaining release gates](docs/LM_STUDIO_PLUGIN_PLAN.md). WhisperBridge remains an independent project and does not patch LM Studio.
 
 ## What works
@@ -47,7 +51,8 @@ For current LM Studio beta builds, disable the bundled RAG integration in audio-
 - Local decoding and transcription through the pinned `whisper.cpp` framework
 - Progress and cancellation for audio preparation and transcription
 - SQLite/WAL transcript library with FTS5 full-text and speaker search
-- Professional Library management with rename, duplicate, favorites, multi-selection, bulk export, entry details, and reversible Trash
+- Professional Library management with collections, tags, smart views, workflow states, batch organization/rename, pinning, custom metadata, and reversible Trash
+- Library storage health, verified backup/restore, watched-folder imports, technical audio metadata, and reusable export presets
 - Local retention controls for trashed entries, with separate explanations for Transcript Studio storage and LM Studio chat history
 - Structured segment and word timing, compact display, conservative reversible filler hiding, and segment editing/deletion
 - Automatic anonymous speaker labels on macOS 15+, plus manual creation, assignment, rename, and split/merge correction
@@ -59,7 +64,7 @@ For current LM Studio beta builds, disable the bundled RAG integration in audio-
 - Non-destructive multitrack editing with split, trim, lift/ripple delete, copy/paste, concatenate, crossfades, markers, loop-ready transport, per-track mute/solo/arm, gain, pan, and semantic undo/redo
 - Speech processing with clip gain/fades/speed/pitch/reverse/channel controls plus track gate, de-esser, four-band EQ, compressor, limiter, peak/RMS/LUFS metering, loudness normalization, mixdown, and stem export
 - Native WAV (16/24-bit PCM or 32-bit float), AIFF (16/24-bit PCM), and M4A/AAC delivery at 44.1, 48, or 96 kHz
-- Incrementally autosaved `.whisperbridge` project files with embedded media, edits, bookmarks, and resumable playback state
+- Incrementally autosaved v3 `.whisperbridge` projects with recovery versions, persistent undo/redo, embedded/linked/omitted audio choices, stale-write protection, and optional passphrase encryption
 - macOS App Sandbox, with access limited to files the user chooses
 
 The verified speech-model and optional speaker-model downloads are the only network operations in the core workflow. Audio, speaker embeddings, and transcript text stay on the Mac; FluidAudio is forced offline during inference, and no remote telemetry is sent. Bounded local diagnostics retain allowlisted stage codes, versions, outcomes, and coarse timings for up to seven days; they exclude content and private paths. Transcript Studio and the plugin/helper provide separate, explicit single-JSON exports because their sandbox storage is intentionally isolated. Copying text uses the system clipboard, which can sync if Universal Clipboard is enabled.
@@ -78,10 +83,10 @@ Requirements: macOS 14 or newer, Apple silicon, and Xcode 16 or newer.
 4. Choose **Download Model** on first launch, then import an audio file. **Detect speakers** starts enabled; before its first use, review the exact download size, CC BY 4.0 license, and local destination, then download it or continue without speaker labels.
 5. Select **Transcribe All** or choose a range and select **Transcribe Selection**.
 6. Add tracks and clips in the timeline; split, trim, crossfade, adjust speech processing, record into an armed track, and keep linked transcript timing synchronized.
-7. Edit segments and speakers, or manage Library entries with rename, duplicate, favorites, multi-select export, and Trash. Closing a changed entry lets you save, revert to its opening state, or cancel.
+7. Edit segments and speakers, or organize Library entries into collections, tag and filter them, update workflow states, pin/recently open them, batch rename, duplicate, export, and use Trash. Closing a changed entry lets you save, revert to its opening state, or cancel.
 8. Export a mix, stems, or transcript, or choose **Copy for LM Studio**. Library management never renames or deletes separately saved projects, source recordings, or exports.
 
-Open **More → Privacy & Storage** to choose whether Trash is kept until manually emptied or cleared after 30 or 90 days. Cleanup only applies to items already in Trash; existing LM Studio chat messages are managed by LM Studio.
+Open **More → Library Storage & Backup** to inspect managed media, remove unreferenced files, create a verified backup, or restore it as copies. Use **More → Watch Import Folder** to queue new recordings from a selected folder. **More → Privacy & Storage** controls whether Trash is kept until manually emptied or cleared after 30 or 90 days; existing LM Studio chat messages are managed by LM Studio.
 
 The expanded prompt syntax includes:
 
